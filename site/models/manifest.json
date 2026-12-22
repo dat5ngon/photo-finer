@@ -1,0 +1,23 @@
+{
+  "current": "v1",
+  "versions": [
+    {
+      "id": "v1",
+      "scale": 4,
+      "released": "2026-12-22",
+      "notes": "Base Real-ESRGAN compact model (realesr-general-x4v3)",
+      "files": {
+        "webgpu": {
+          "path": "v1/enhancer.webgpu.onnx",
+          "bytes": 2445642,
+          "sha256": "8208235fb5d7d68523ed2c22b2a052a301fa05486d55deba49b88e18457f19b6"
+        },
+        "wasm": {
+          "path": "v1/enhancer.wasm.onnx",
+          "bytes": 4871539,
+          "sha256": "86cdb8a05fb0c0e635e9973e4094ef5c21a2efa266f4a7864e183ec0f432d04e"
+        }
+      }
+    }
+  ]
+}

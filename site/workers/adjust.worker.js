@@ -16,7 +16,7 @@ self.onmessage = async ({ data }) => {
   const { file, params, options } = data;
   try {
     const result = await processImage(file, params, options, () => new OffscreenCanvas(1, 1));
-    self.postMessage({ ok: true, ...result });
+    self.postMessage({ ok: true, ...result }, result.bitmap ? [result.bitmap] : []);
   } catch (e) {
     self.postMessage({ ok: false, error: e instanceof Error ? e.message : String(e) });
   }

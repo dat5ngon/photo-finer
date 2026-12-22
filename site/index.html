@@ -71,6 +71,25 @@
         </div>
 
         <fieldset class="export">
+          <legend>AI Enhance</legend>
+          <label class="check"><input id="ai-on" type="checkbox"> Upscale and restore with AI</label>
+          <div class="row">
+            <label for="ai-scale">Size</label>
+            <select id="ai-scale">
+              <option value="2">2x</option>
+              <option value="4" selected>4x</option>
+            </select>
+          </div>
+          <div class="row">
+            <label for="ai-version">Model</label>
+            <select id="ai-version" disabled>
+              <option>Loading...</option>
+            </select>
+          </div>
+          <p id="ai-note" class="hint">Slower than the sliders: it runs only when you process photos.</p>
+        </fieldset>
+
+        <fieldset class="export">
           <legend>Export</legend>
           <div class="row">
             <label for="format">Format</label>

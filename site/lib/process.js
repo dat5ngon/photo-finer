@@ -13,15 +13,16 @@ export function fitWithin(width, height, maxWidth, maxHeight) {
  * Decodes, adjusts and encodes one photo at full size. Works in a worker (OffscreenCanvas) and on the main thread.
  * @param {File} file
  * @param {object} params slider values, see DEFAULT_PARAMS
- * @param {{ type: string, quality: number }} options
+ * @param {{ type: string, quality: number, output?: 'blob' | 'bitmap' }} options 'bitmap' skips encoding, for AI Enhance
  * @param {() => HTMLCanvasElement | OffscreenCanvas} makeCanvas
- * @returns {Promise<{ blob: Blob, width: number, height: number, resized: boolean, crc: number }>}
+ * @returns {Promise<{ blob?: Blob, crc?: number, bitmap?: ImageBitmap, width: number, height: number, resized: boolean }>}
  */
 export async function processImage(file, params, options, makeCanvas) {
   const result =
     (await attempt(file, params, options, makeCanvas, Infinity)) ??
     (await attempt(file, params, options, makeCanvas, SAFE_CANVAS_AREA));
   if (!result) throw new Error('not enough graphics memory for this photo');
+  if (!result.blob) return result;
   const crc = crc32(new Uint8Array(await result.blob.arrayBuffer()));
   return { ...result, crc };
 }
@@ -38,8 +39,13 @@ async function attempt(file, params, options, makeCanvas, maxArea) {
       renderer.setImage(bitmap.image);
       renderer.render(params);
       if (gl.isContextLost() || gl.getError() !== gl.NO_ERROR) return null;
+      const { width, height } = bitmap.image;
+      if (options.output === 'bitmap') {
+        const image = 'transferToImageBitmap' in canvas ? canvas.transferToImageBitmap() : await createImageBitmap(canvas);
+        return { bitmap: image, width, height, resized: bitmap.resized };
+      }
       const blob = await encode(canvas, options.type, options.quality);
-      return blob ? { blob, width: bitmap.image.width, height: bitmap.image.height, resized: bitmap.resized } : null;
+      return blob ? { blob, width, height, resized: bitmap.resized } : null;
     } catch {
       return null;
     }

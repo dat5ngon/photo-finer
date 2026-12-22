@@ -1,0 +1,131 @@
+// Main-thread side of AI Enhance: model manifest, version choice and the single AI worker.
+const MANIFEST_URL = new URL('../models/manifest.json', import.meta.url);
+const VERSION_KEY = 'modelVersion';
+const USED_KEY = 'aiUsed';
+const SEEN_KEY = 'modelSeen';
+
+export const isMobile = navigator.userAgentData?.mobile ?? /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
+/** Output size cap: 4x of a 12 MP photo is 192 MP, beyond what a browser tab can hold. */
+export const MAX_OUTPUT_PIXELS = isMobile ? 16e6 : 48e6;
+export const MOBILE_WARN_PIXELS = 12e6;
+
+export async function loadManifest() {
+  const response = await fetch(MANIFEST_URL, { cache: 'no-cache' });
+  if (!response.ok) throw new Error(`model list unavailable (HTTP ${response.status})`);
+  const manifest = await response.json();
+  if (!Array.isArray(manifest.versions) || !manifest.versions.length) throw new Error('model list is empty');
+  return manifest;
+}
+
+/** The version the user picked in settings if it is still published, else the manifest's current one. */
+export function chosenVersion(manifest) {
+  const saved = localStorage.getItem(VERSION_KEY);
+  return manifest.versions.find((v) => v.id === saved) ?? manifest.versions.find((v) => v.id === manifest.current) ?? manifest.versions[0];
+}
+
+export function saveVersionChoice(id, manifest) {
+  if (id === manifest.current) localStorage.removeItem(VERSION_KEY);
+  else localStorage.setItem(VERSION_KEY, id);
+}
+
+/**
+ * When a new current version is published and this browser has used AI before, downloads it in the
+ * background so the Service Worker caches it before the next AI run.
+ */
+export function prefetchNewVersion(manifest) {
+  const current = manifest.versions.find((v) => v.id === manifest.current);
+  if (!current || !localStorage.getItem(USED_KEY) || localStorage.getItem(SEEN_KEY) === current.id) return;
+  const file = navigator.gpu ? current.files.webgpu : current.files.wasm;
+  const run = () =>
+    fetch(new URL(file.path, MANIFEST_URL))
+      .then((r) => r.ok && r.arrayBuffer())
+      .then((ok) => ok && localStorage.setItem(SEEN_KEY, current.id))
+      .catch(() => {});
+  ('requestIdleCallback' in window ? requestIdleCallback : setTimeout)(run);
+}
+
+export class AiEnhancer {
+  #worker = null;
+  #nextId = 1;
+  #pending = new Map();
+  info = null;
+
+  #ensureWorker() {
+    if (this.#worker) return this.#worker;
+    const worker = new Worker(new URL('../workers/ai.worker.js', import.meta.url), { type: 'module' });
+    worker.onmessage = ({ data }) => {
+      const task = this.#pending.get(data.id);
+      if (!task) return;
+      if (data.type === 'progress') {
+        task.onProgress?.(data);
+        return;
+      }
+      this.#pending.delete(data.id);
+      if (data.type === 'error') {
+        const error = new Error(data.error);
+        if (data.cancelled) error.name = 'CancelError';
+        task.reject(error);
+      } else {
+        task.resolve(data);
+      }
+    };
+    worker.onerror = (event) => {
+      event.preventDefault();
+      this.#fail(new Error(`AI worker stopped: ${event.message || 'possibly out of memory'}`));
+    };
+    this.#worker = worker;
+    return worker;
+  }
+
+  #fail(error) {
+    for (const task of this.#pending.values()) task.reject(error);
+    this.#pending.clear();
+    this.#worker?.terminate();
+    this.#worker = null;
+    this.info = null;
+  }
+
+  #call(message, transfer = [], onProgress) {
+    const id = this.#nextId++;
+    return new Promise((resolve, reject) => {
+      this.#pending.set(id, { resolve, reject, onProgress });
+      this.#ensureWorker().postMessage({ ...message, id }, transfer);
+    });
+  }
+
+  /** Loads a manifest version entry; resolves with { version, backend, tile, threads }. */
+  async load(version) {
+    if (this.info?.version === version.id) return this.info;
+    this.info = await this.#call({ type: 'load', version });
+    localStorage.setItem(USED_KEY, '1');
+    return this.info;
+  }
+
+  /**
+   * Upscales and encodes one image; calls run one after another. The bitmap is transferred to the
+   * worker and closed there, or closed here if the call is cancelled before it starts.
+   */
+  enhance(bitmap, { scale, options }, onProgress) {
+    const generation = this.#generation;
+    const run = this.#chain.then(() => {
+      if (generation !== this.#generation) {
+        bitmap.close();
+        const error = new Error('cancelled');
+        error.name = 'CancelError';
+        throw error;
+      }
+      return this.#call({ type: 'enhance', bitmap, scale, maxOutputPixels: MAX_OUTPUT_PIXELS, options }, [bitmap], onProgress);
+    });
+    this.#chain = run.catch(() => {});
+    return run;
+  }
+
+  /** Stops the running image after its current tile and drops the waiting ones. */
+  cancel() {
+    this.#generation++;
+    for (const id of this.#pending.keys()) this.#worker?.postMessage({ type: 'cancel', id });
+  }
+
+  #chain = Promise.resolve();
+  #generation = 0;
+}

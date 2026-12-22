@@ -168,6 +168,10 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 [data-status="saved"] .state { color: #16a34a; }
 [data-status="failed"] .state { color: #dc2626; }
 
+.check { display: flex; gap: 0.5rem; align-items: center; font-size: 0.875rem; }
+.check input { accent-color: var(--accent); }
+[data-status="enhancing"] .state { color: var(--accent); }
+
 .folder-row { justify-content: space-between; }
 .folder-name { font-size: 0.8rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 progress { width: 100%; }

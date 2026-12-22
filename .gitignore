@@ -1,7 +1,10 @@
 # Training photos live in private storage, never in Git
 data/
-training/**/*.pth
-training/**/checkpoints/
+training/.venv/
+training/weights/
+training/out/
+training/runs/
+*.pth
 *.ipynb_checkpoints
 __pycache__/
 .DS_Store

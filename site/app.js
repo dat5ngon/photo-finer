@@ -2,6 +2,16 @@ import { Renderer, DEFAULT_PARAMS } from './gl/renderer.js';
 import { fitWithin } from './lib/process.js';
 import { createRunner } from './lib/runner.js';
 import {
+  AiEnhancer,
+  chosenVersion,
+  isMobile,
+  loadManifest,
+  MAX_OUTPUT_PIXELS,
+  MOBILE_WARN_PIXELS,
+  prefetchNewVersion,
+  saveVersionChoice,
+} from './lib/ai.js';
+import {
   canPickFolder,
   ensureWriteAccess,
   extensionFor,
@@ -18,6 +28,7 @@ const MAX_PREVIEW_EDGE = 2048;
 const STATUS_LABELS = {
   queued: 'Queued',
   working: 'Working',
+  enhancing: 'AI',
   saving: 'Saving',
   saved: 'Saved',
   failed: 'Failed',
@@ -39,6 +50,10 @@ const els = {
   reset: $('reset'),
   format: $('format'),
   quality: $('quality'),
+  aiOn: $('ai-on'),
+  aiScale: $('ai-scale'),
+  aiVersion: $('ai-version'),
+  aiNote: $('ai-note'),
   saveMode: $('save-mode'),
   folderRow: $('folder-row'),
   folderName: $('folder-name'),
@@ -61,8 +76,11 @@ const state = {
   bypass: false,
   frame: 0,
   running: false,
+  cancelRequested: false,
   runner: null,
   outputDir: null,
+  ai: new AiEnhancer(),
+  manifest: null,
 };
 
 function setStatus(message, isError = false) {
@@ -296,6 +314,8 @@ function setRunning(running) {
   els.chooseFolder.disabled = running;
   els.format.disabled = running;
   els.quality.disabled = running;
+  els.aiOn.disabled = running || !state.manifest;
+  updateAiUi();
   updateQueueUi();
 }
 
@@ -313,6 +333,8 @@ async function processAll() {
   const items = [...state.items];
   const params = { ...state.params };
   const options = { type: els.format.value, quality: Number(els.quality.value) };
+  const useAi = els.aiOn.checked && Boolean(state.manifest);
+  const aiScale = Number(els.aiScale.value);
   const notes = new Set();
   let done = 0;
   let saved = 0;
@@ -320,44 +342,70 @@ async function processAll() {
   let cancelled = 0;
 
   setRunning(true);
+  state.cancelRequested = false;
   items.forEach((item) => setItemStatus(item, 'queued'));
   els.progress.max = items.length;
   els.progress.value = 0;
   els.progress.hidden = false;
 
+  const progressText = () => `Processed ${done} of ${items.length}`;
+
   try {
     state.runner ??= createRunner();
     const runner = await state.runner;
+    let where = runner.kind === 'workers' ? plural(runner.size, 'worker') : 'the main thread';
+    if (useAi) {
+      const version = versionById(els.aiVersion.value);
+      setStatus(`Loading AI model ${version.id}...`);
+      const info = await state.ai.load(version);
+      where += ` and AI model ${info.version} on ${backendLabel(info)}`;
+      showAiInfo(info);
+    }
     const startedAt = performance.now();
-    setStatus(`Processing ${plural(items.length, 'photo')} on ${runner.kind === 'workers' ? plural(runner.size, 'worker') : 'the main thread'}...`);
+    setStatus(`Processing ${plural(items.length, 'photo')} with ${where}...`);
 
-    await Promise.all(
-      items.map(async (item) => {
-        try {
-          const result = await runner.run({ file: item.file, params, options }, () => setItemStatus(item, 'working'));
-          setItemStatus(item, 'saving');
-          const name = await target.save(outputName(item.file.name, result.blob.type), result.blob, result.crc);
-          setItemStatus(item, 'saved', name);
-          saved++;
+    // With AI on, at most two photos are in flight so decoded images do not pile up in memory.
+    await forEachLimited(items, useAi ? 2 : items.length, async (item) => {
+      try {
+        if (state.cancelRequested) throw Object.assign(new Error('cancelled'), { name: 'CancelError' });
+        let result;
+        if (useAi) {
+          const adjusted = await runner.run(
+            { file: item.file, params, options: { ...options, output: 'bitmap' } },
+            () => setItemStatus(item, 'working'),
+          );
+          setItemStatus(item, 'enhancing');
+          result = await state.ai.enhance(adjusted.bitmap, { scale: aiScale, options }, (p) => {
+            setItemStatus(item, 'enhancing', `${Math.round((p.done / p.total) * 100)}%`);
+            setStatus(`${progressText()}; AI on ${item.file.name}: ${Math.round((p.done / p.total) * 100)}%, about ${Math.ceil(p.etaMs / 1000)} s left`);
+          });
+          if (result.resized) notes.add(`some photos were reduced before upscaling to keep results under ${MAX_OUTPUT_PIXELS / 1e6} MP`);
+          if (adjusted.resized) notes.add("some photos were downscaled to fit this device's limits");
+        } else {
+          result = await runner.run({ file: item.file, params, options }, () => setItemStatus(item, 'working'));
           if (result.resized) notes.add("some photos were downscaled to fit this device's limits");
-          if (result.blob.type !== options.type) {
-            notes.add(`this browser cannot encode ${extensionFor(options.type).toUpperCase()}, so it saved ${extensionFor(result.blob.type).toUpperCase()}`);
-          }
-        } catch (e) {
-          if (e?.name === 'CancelError') {
-            cancelled++;
-            setItemStatus(item, 'cancelled');
-          } else {
-            failed++;
-            setItemStatus(item, 'failed', errorText(e));
-          }
-        } finally {
-          done++;
-          els.progress.value = done;
-          if (!cancelled) setStatus(`Processed ${done} of ${items.length}...`);
         }
-      }),
-    );
+        setItemStatus(item, 'saving');
+        const name = await target.save(outputName(item.file.name, result.blob.type), result.blob, result.crc);
+        setItemStatus(item, 'saved', name);
+        saved++;
+        if (result.blob.type !== options.type) {
+          notes.add(`this browser cannot encode ${extensionFor(options.type).toUpperCase()}, so it saved ${extensionFor(result.blob.type).toUpperCase()}`);
+        }
+      } catch (e) {
+        if (e?.name === 'CancelError') {
+          cancelled++;
+          setItemStatus(item, 'cancelled');
+        } else {
+          failed++;
+          setItemStatus(item, 'failed', errorText(e));
+        }
+      } finally {
+        done++;
+        els.progress.value = done;
+        if (!state.cancelRequested) setStatus(`${progressText()}...`);
+      }
+    });
 
     await target.finish();
     const seconds = ((performance.now() - startedAt) / 1000).toFixed(1);
@@ -376,8 +424,70 @@ async function processAll() {
 async function cancelAll() {
   if (!state.running || !state.runner) return;
   els.cancel.disabled = true;
+  state.cancelRequested = true;
+  state.ai.cancel();
   (await state.runner).cancel();
-  setStatus('Cancelling: photos already in progress will finish and save.');
+  setStatus('Cancelling: photos being adjusted will finish and save; AI stops after its current tile.');
+}
+
+/** Runs fn over items with at most `limit` calls in flight. */
+async function forEachLimited(items, limit, fn) {
+  let next = 0;
+  const lanes = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) await fn(items[next++]);
+  });
+  await Promise.all(lanes);
+}
+
+// ---- AI Enhance ----
+
+function versionById(id) {
+  return state.manifest.versions.find((v) => v.id === id) ?? chosenVersion(state.manifest);
+}
+
+function backendLabel(info) {
+  if (info.backend === 'webgpu') return 'the GPU (WebGPU)';
+  return info.threads > 1 ? `the CPU (WASM, ${info.threads} threads)` : 'the CPU (WASM, 1 thread)';
+}
+
+function showAiInfo(info) {
+  const slow = info.backend === 'wasm' ? ` Without WebGPU it is slower${info.threads > 1 ? '' : ', and single-threaded until the next page load'}; the status shows the time left.` : '';
+  els.aiNote.textContent = `Model ${info.version} runs on ${backendLabel(info)}.${slow}`;
+}
+
+function updateAiUi() {
+  const on = els.aiOn.checked;
+  els.aiScale.disabled = !on || state.running;
+  els.aiVersion.disabled = !on || state.running || !state.manifest;
+  if (!on || state.ai.info) return;
+  const limitMp = MAX_OUTPUT_PIXELS / Number(els.aiScale.value) ** 2 / 1e6;
+  els.aiNote.textContent =
+    isMobile && limitMp < MOBILE_WARN_PIXELS / 1e6
+      ? `On this phone, photos above ${limitMp.toFixed(0)} MP are reduced before ${els.aiScale.value}x upscaling so results stay under ${MAX_OUTPUT_PIXELS / 1e6} MP.`
+      : 'Runs only when you process photos; the preview shows the sliders only.';
+}
+
+async function initAi() {
+  try {
+    state.manifest = await loadManifest();
+  } catch (e) {
+    els.aiOn.disabled = true;
+    els.aiNote.textContent = `AI Enhance is unavailable: ${errorText(e)}`;
+    return;
+  }
+  const chosen = chosenVersion(state.manifest);
+  els.aiVersion.replaceChildren(
+    ...state.manifest.versions.map((v) => {
+      const option = document.createElement('option');
+      option.value = v.id;
+      option.textContent = `${v.id}${v.id === state.manifest.current ? ' (latest)' : ''}, ${v.released}`;
+      option.title = v.notes || '';
+      return option;
+    }),
+  );
+  els.aiVersion.value = chosen.id;
+  updateAiUi();
+  prefetchNewVersion(state.manifest);
 }
 
 function setBypass(on) {
@@ -430,6 +540,13 @@ els.compare.addEventListener('keyup', () => setBypass(false));
 els.compare.addEventListener('blur', () => setBypass(false));
 
 els.saveMode.addEventListener('change', updateFolderUi);
+els.aiOn.addEventListener('change', updateAiUi);
+els.aiScale.addEventListener('change', updateAiUi);
+els.aiVersion.addEventListener('change', () => {
+  saveVersionChoice(els.aiVersion.value, state.manifest);
+  state.ai.info = null;
+  updateAiUi();
+});
 els.chooseFolder.addEventListener('click', chooseFolder);
 els.process.addEventListener('click', processAll);
 els.cancel.addEventListener('click', cancelAll);
@@ -473,9 +590,15 @@ if (!canPickFolder) {
   els.saveMode.querySelector('option[value="folder"]').remove();
   els.saveMode.value = 'zip';
 }
+if (isMobile) els.aiScale.value = '2';
 updateOutputs();
 updateFolderUi();
 updateQueueUi();
+updateAiUi();
+initAi();
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').catch((e) => setStatus(`Offline support is off: ${errorText(e)}`, true));
+}
 loadOutputFolder().then((dir) => {
   state.outputDir = dir;
   updateFolderUi();
