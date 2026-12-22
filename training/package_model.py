@@ -63,7 +63,7 @@ def main():
     if not args.no_current or manifest["current"] is None:
         manifest["current"] = args.version
 
-    MANIFEST.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    MANIFEST.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     print(json.dumps(manifest["versions"][0], indent=2))
     if len(manifest["versions"]) > MAX_LIVE_VERSIONS:
         oldest = manifest["versions"][-1]["id"]
