@@ -57,7 +57,8 @@ async function attempt(file, params, options, makeCanvas, maxArea) {
   }
 }
 
-async function decode(file, maxEdge, maxArea) {
+/** Decodes a photo at full size, or reduced to fit the limits. The caller closes the image. */
+export async function decode(file, maxEdge, maxArea) {
   let full;
   try {
     // Browsers apply the EXIF orientation by default.

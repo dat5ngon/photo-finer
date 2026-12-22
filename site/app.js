@@ -1,6 +1,8 @@
 import { Renderer, DEFAULT_PARAMS } from './gl/renderer.js';
-import { fitWithin } from './lib/process.js';
+import { decode, fitWithin } from './lib/process.js';
+import { dropThumbnails, lazyThumbnail } from './lib/thumbs.js';
 import { inputSize, tileCount } from './lib/tile.js';
+import { visibleArea } from './lib/view.js';
 import { createRunner } from './lib/runner.js';
 import { initFeedback, sendRating } from './lib/feedback.js';
 import {
@@ -30,23 +32,40 @@ const MAX_FILE_BYTES = 200 * 1024 * 1024;
 const MAX_FILES = 500;
 const MAX_PREVIEW_EDGE = 2048;
 const TRY_SIZE = 256;
+const DOUBLE_CLICK_MS = 250;
+const PAN_STEP = 80;
+const AI_ABOUT = {
+  off: 'Pick a mode to clean up photos with AI. Slower than the sliders.',
+  finer: 'Brings out detail. Same size.',
+  denoise: 'Removes noise and grain. Same size.',
+  upscale: 'Makes the photo larger and sharper.',
+};
+/** Sliders that do the same job as an AI mode. */
+const AI_OVERLAPS = {
+  finer: { slider: 'sharpen', text: 'Finer already sharpens, and the Sharpen slider is on too.', fix: 'Set Sharpen to 0' },
+  denoise: { slider: 'denoise', text: 'The Denoise slider is on too, and blurs before the AI runs.', fix: 'Set Denoise to 0' },
+};
 const STATUS_LABELS = {
   queued: 'Queued',
   working: 'Working',
   enhancing: 'AI',
   saving: 'Saving',
   saved: 'Saved',
+  changed: 'Changed',
   failed: 'Failed',
   cancelled: 'Cancelled',
 };
 
 const $ = (id) => document.getElementById(id);
 const els = {
+  addPhotos: $('add-photos'),
+  addFolder: $('add-folder'),
   fileInput: $('file-input'),
   folderInput: $('folder-input'),
   stage: $('stage'),
   dropHint: $('drop-hint'),
   preview: $('preview'),
+  zoom: $('zoom'),
   queue: $('queue'),
   count: $('count'),
   clear: $('clear'),
@@ -55,8 +74,12 @@ const els = {
   reset: $('reset'),
   format: $('format'),
   quality: $('quality'),
-  aiOn: $('ai-on'),
-  aiMode: $('ai-mode'),
+  aiChoices: [...document.querySelectorAll('input[name="ai-choice"]')],
+  aiAbout: $('ai-about'),
+  aiOptions: $('ai-options'),
+  aiOverlap: $('ai-overlap'),
+  aiOverlapText: $('ai-overlap-text'),
+  aiOverlapFix: $('ai-overlap-fix'),
   aiLevel: $('ai-level'),
   aiLevelRow: $('ai-level-row'),
   aiScale: $('ai-scale'),
@@ -79,12 +102,19 @@ const els = {
   process: $('process'),
   cancel: $('cancel'),
   status: $('status'),
+  showFailed: $('show-failed'),
+  undoClear: $('undo-clear'),
+  scopeNote: $('scope-note'),
+  panel: $('panel'),
+  tabs: $('tabs'),
 };
 const sliders = Object.keys(DEFAULT_PARAMS).map((name) => $(name));
 
 const state = {
   /** @type {{ file: File, status: string, button: HTMLButtonElement, stateEl: HTMLElement }[]} */
   items: [],
+  /** What Clear removed, until photos are added again. */
+  cleared: null,
   selected: null,
   previewBitmap: null,
   previewToken: 0,
@@ -95,6 +125,8 @@ const state = {
   running: false,
   trying: false,
   tryPoint: { x: 0.5, y: 0.5 },
+  /** At 100%: the full-size image and the visible part of it. Null when the photo is fitted. */
+  zoom: null,
   cancelRequested: false,
   runner: null,
   outputDir: null,
@@ -158,6 +190,34 @@ function setItemStatus(item, status, detail = '') {
   item.button.parentElement.dataset.status = status;
   item.stateEl.textContent = STATUS_LABELS[status];
   item.button.title = detail ? `${item.file.name}: ${detail}` : item.file.name;
+  item.reasonEl.hidden = status !== 'failed';
+  item.reasonEl.textContent = status === 'failed' ? detail : '';
+}
+
+/** Everything that affects a saved file, to tell when a saved photo is out of date. */
+function settingsKey() {
+  let ai = null;
+  if (aiChoice() !== 'off' && state.manifest) {
+    const { mode, scale, strength, version } = aiSettings();
+    ai = { mode, scale, strength, version: version.id };
+  }
+  return JSON.stringify({ params: state.params, type: els.format.value, quality: els.quality.value, ai });
+}
+
+/** Switches photos between Saved and Changed as the settings move away from, or back to, what was saved. */
+function refreshSaved() {
+  if (state.running) return;
+  const key = settingsKey();
+  for (const item of state.items) {
+    if (item.status !== 'saved' && item.status !== 'changed') continue;
+    if (item.savedKey === key) setItemStatus(item, 'saved', item.savedName);
+    else setItemStatus(item, 'changed', 'settings changed since it was saved');
+  }
+}
+
+function showSection(name) {
+  els.panel.dataset.tab = name;
+  for (const tab of els.tabs.children) tab.setAttribute('aria-pressed', String(tab.dataset.show === name));
 }
 
 function updateQueueUi() {
@@ -167,13 +227,20 @@ function updateQueueUi() {
   const busy = state.running || state.trying;
   els.process.disabled = busy || n === 0;
   els.clear.disabled = busy || n === 0;
-  els.fileInput.disabled = busy;
-  els.folderInput.disabled = busy;
+  els.addPhotos.disabled = busy || !state.renderer;
+  els.addFolder.disabled = busy || !state.renderer;
+  document.body.classList.toggle('has-photos', n > 0);
+  els.scopeNote.hidden = n < 2;
+  els.scopeNote.textContent = `These settings apply to all ${n} photos.`;
   updateAiUi();
 }
 
 function addFiles(fileList) {
-  if (state.running || state.trying) return;
+  if (state.running || state.trying) {
+    setStatus('Wait for the current run to finish, then add photos.', true);
+    return;
+  }
+  const wasEmpty = state.items.length === 0;
   const known = new Set(state.items.map((item) => fileKey(item.file)));
   let added = 0;
   let notImages = 0;
@@ -202,21 +269,28 @@ function addFiles(fileList) {
     button.className = 'item';
     const name = document.createElement('span');
     name.className = 'name';
-    name.textContent = file.webkitRelativePath || file.name;
+    name.textContent = file.name;
+    const thumb = document.createElement('canvas');
     const stateEl = document.createElement('span');
     stateEl.className = 'state';
-    button.append(name, stateEl);
-    li.append(button);
+    button.append(thumb, name, stateEl);
+    const reasonEl = document.createElement('p');
+    reasonEl.className = 'reason';
+    li.append(button, reasonEl);
     els.queue.append(li);
+    lazyThumbnail(thumb, file);
 
-    const item = { file, status: 'queued', button, stateEl };
+    const item = { file, status: 'queued', button, stateEl, reasonEl, thumb, savedKey: '', savedName: '' };
     button.addEventListener('click', () => selectItem(item));
     setItemStatus(item, 'queued');
     state.items.push(item);
     added++;
   }
 
+  if (added) forgetCleared();
+  els.showFailed.hidden = true;
   updateQueueUi();
+  if (wasEmpty && added) showSection('adjust');
   if (!state.selected && state.items.length) selectItem(state.items[0], { quiet: true });
 
   const skipped = [];
@@ -227,11 +301,20 @@ function addFiles(fileList) {
   setStatus(message, added === 0 && skipped.length > 0);
 }
 
+function forgetCleared() {
+  if (state.cleared) dropThumbnails(state.cleared.items.map((item) => item.thumb));
+  state.cleared = null;
+  els.undoClear.hidden = true;
+}
+
 function clearItems() {
   if (state.running || state.trying) return;
+  state.cleared = { items: state.items, selected: state.selected };
   state.items = [];
   state.selected = null;
   state.previewToken++;
+  endZoom();
+  els.zoom.hidden = true;
   state.previewBitmap?.close();
   state.previewBitmap = null;
   els.queue.replaceChildren();
@@ -240,8 +323,26 @@ function clearItems() {
   els.compare.disabled = true;
   els.reset.disabled = true;
   els.progress.hidden = true;
+  els.showFailed.hidden = true;
   updateQueueUi();
-  setStatus('');
+  showSection('photos');
+  setStatus(`Cleared ${plural(state.cleared.items.length, 'photo')}.`);
+  els.undoClear.hidden = false;
+  els.undoClear.focus();
+}
+
+function undoClear() {
+  if (!state.cleared) return;
+  const { items, selected } = state.cleared;
+  state.cleared = null;
+  forgetCleared();
+  state.items = items;
+  els.queue.append(...items.map((item) => item.button.parentElement));
+  refreshSaved();
+  updateQueueUi();
+  if (selected) selectItem(selected, { quiet: true });
+  setStatus(`Restored ${plural(items.length, 'photo')}.`);
+  els.clear.focus();
 }
 
 /** @param {{ quiet?: boolean }} [opts] quiet keeps the current status message */
@@ -259,7 +360,11 @@ async function showPreview(file, quiet) {
   try {
     full = await createImageBitmap(file);
   } catch (e) {
-    if (token === state.previewToken) setStatus(`Cannot preview ${file.name}: ${errorText(e)}`, true);
+    if (token !== state.previewToken) return;
+    endZoom();
+    els.preview.hidden = true;
+    els.zoom.hidden = true;
+    setStatus(`Cannot preview ${file.name}: ${errorText(e)}`, true);
     return;
   }
 
@@ -280,9 +385,12 @@ async function showPreview(file, quiet) {
       return;
     }
 
+    endZoom();
     state.previewBitmap?.close();
     state.previewBitmap = preview;
     renderer.setImage(preview);
+    els.preview.setAttribute('aria-label', `Preview of ${file.name}`);
+    els.zoom.hidden = false;
     els.preview.hidden = false;
     els.dropHint.hidden = true;
     els.compare.disabled = false;
@@ -296,6 +404,81 @@ async function showPreview(file, quiet) {
   } finally {
     full.close();
   }
+}
+
+// ---- Zoom ----
+
+/** Leaves 100% view without redrawing; the caller shows something else next. */
+function endZoom() {
+  state.zoom?.image.close();
+  state.zoom = null;
+  els.preview.style.width = '';
+  els.preview.removeAttribute('tabindex');
+  els.stage.classList.remove('zoomed', 'panning');
+  els.zoom.textContent = 'Zoom to 100%';
+  els.zoom.setAttribute('aria-pressed', 'false');
+}
+
+function zoomOut() {
+  if (!state.zoom) return;
+  endZoom();
+  state.renderer.setImage(state.previewBitmap);
+  scheduleRender();
+}
+
+/** Centers the 100% view on a point in image pixels. */
+function showArea(centerX, centerY) {
+  const { zoom } = state;
+  const dpr = window.devicePixelRatio || 1;
+  const style = getComputedStyle(els.stage);
+  const width = (els.stage.clientWidth - parseFloat(style.paddingLeft) * 2) * dpr;
+  const height = (els.stage.clientHeight - parseFloat(style.paddingTop) * 2) * dpr;
+  zoom.area = visibleArea(centerX, centerY, width, height, zoom.image.width, zoom.image.height);
+  state.renderer.setView(zoom.area);
+  els.preview.style.width = `${zoom.area.w / dpr}px`;
+  scheduleRender();
+}
+
+/** Shows the photo at 100% from the same full-size image and shader as export. @param {{ x: number, y: number }} point 0..1 */
+async function zoomIn(point) {
+  if (!state.selected || state.zoom) return;
+  const { file } = state.selected;
+  const token = state.previewToken;
+  try {
+    const { image } = await decode(file, state.renderer.maxTextureSize, Infinity);
+    if (token !== state.previewToken || state.zoom) {
+      image.close();
+      return;
+    }
+    state.zoom = { image, area: null };
+    state.renderer.setImage(image);
+    showArea(point.x * image.width, point.y * image.height);
+    if (state.renderer.gl.getError()) {
+      zoomOut();
+      throw new Error('not enough graphics memory');
+    }
+    els.preview.tabIndex = 0;
+    els.stage.classList.add('zoomed');
+    els.zoom.textContent = 'Fit to screen';
+    els.zoom.setAttribute('aria-pressed', 'true');
+  } catch (e) {
+    setStatus(`Cannot zoom ${file.name}: ${errorText(e)}`, true);
+  }
+}
+
+function panBy(dx, dy) {
+  const { x, y, w, h } = state.zoom.area;
+  showArea(x + w / 2 + dx, y + h / 2 + dy);
+}
+
+/** Where on the whole photo a pointer event landed, 0..1. */
+function photoPoint(event) {
+  const box = els.preview.getBoundingClientRect();
+  const x = (event.clientX - box.left) / box.width;
+  const y = (event.clientY - box.top) / box.height;
+  if (!state.zoom) return { x, y };
+  const { image, area } = state.zoom;
+  return { x: (area.x + x * area.w) / image.width, y: (area.y + y * area.h) / image.height };
 }
 
 // ---- Output folder ----
@@ -355,13 +538,16 @@ async function processAll() {
   const items = [...state.items];
   const params = { ...state.params };
   const options = { type: els.format.value, quality: Number(els.quality.value) };
-  const useAi = els.aiOn.checked && Boolean(state.manifest);
+  const useAi = aiChoice() !== 'off' && Boolean(state.manifest);
   const ai = useAi ? aiSettings() : null;
   const notes = new Set();
   let done = 0;
   let saved = 0;
   let failed = 0;
   let cancelled = 0;
+
+  const savedKey = settingsKey();
+  els.showFailed.hidden = true;
 
   setRunning(true);
   state.cancelRequested = false;
@@ -410,6 +596,8 @@ async function processAll() {
         }
         setItemStatus(item, 'saving');
         const name = await target.save(outputName(item.file.name, result.blob.type), result.blob, result.crc);
+        item.savedKey = savedKey;
+        item.savedName = name;
         setItemStatus(item, 'saved', name);
         saved++;
         if (aiInfo && state.feedbackOn) addRating(item, { modelVersion: aiInfo.version, backend: aiInfo.backend, mode: ai.mode, scale: ai.scale });
@@ -434,14 +622,16 @@ async function processAll() {
     await target.finish();
     const seconds = ((performance.now() - startedAt) / 1000).toFixed(1);
     const parts = [`Saved ${saved} of ${items.length} to ${target.label} in ${seconds} s`];
-    if (failed) parts.push(`${failed} failed (hover a photo for the reason)`);
     if (cancelled) parts.push(`${cancelled} cancelled`);
     parts.push(...notes);
-    setStatus(`${parts.join('; ')}.`, failed > 0);
+    setStatus(`${parts.join('; ')}.`);
+    els.showFailed.hidden = failed === 0;
+    els.showFailed.textContent = `${failed} failed: show why`;
   } catch (e) {
     setStatus(`Processing stopped: ${errorText(e)}`, true);
   } finally {
     setRunning(false);
+    refreshSaved();
   }
 }
 
@@ -497,9 +687,14 @@ function backendLabel(info) {
   return info.threads > 1 ? `the CPU (WASM, ${info.threads} threads)` : 'the CPU (WASM, 1 thread)';
 }
 
+/** 'off', 'finer', 'denoise' or 'upscale'. */
+function aiChoice() {
+  return els.aiChoices.find((radio) => radio.checked).value;
+}
+
 /** The chosen mode with its model version, output scale and strength. */
 function aiSettings() {
-  const mode = els.aiMode.value === 'denoise' ? `denoise-${els.aiLevel.value}` : els.aiMode.value;
+  const mode = aiChoice() === 'denoise' ? `denoise-${els.aiLevel.value}` : aiChoice();
   const preset = AI_MODES[mode];
   return {
     ...preset,
@@ -518,12 +713,15 @@ async function loadAi(ai) {
 }
 
 function updateAiUi() {
-  const on = els.aiOn.checked && Boolean(state.manifest);
+  const on = aiChoice() !== 'off' && Boolean(state.manifest);
   const busy = state.running || state.trying;
-  els.aiOn.disabled = busy || !state.manifest;
-  for (const control of [els.aiMode, els.aiLevel, els.aiScale, els.aiStrength, els.aiVersion]) control.disabled = !on || busy;
-  els.aiLevelRow.hidden = els.aiMode.value !== 'denoise';
-  els.aiScaleRow.hidden = els.aiMode.value !== 'upscale';
+  for (const radio of els.aiChoices) radio.disabled = busy || !state.manifest;
+  els.aiOptions.hidden = !on;
+  if (state.manifest) els.aiAbout.textContent = AI_ABOUT[aiChoice()];
+  updateOverlap();
+  for (const control of [els.aiLevel, els.aiScale, els.aiStrength, els.aiVersion]) control.disabled = !on || busy;
+  els.aiLevelRow.hidden = aiChoice() !== 'denoise';
+  els.aiScaleRow.hidden = aiChoice() !== 'upscale';
   els.aiTry.disabled = !on || busy || !state.selected;
   els.stage.classList.toggle('can-try', !els.aiTry.disabled);
   if (!on) return;
@@ -533,15 +731,26 @@ function updateAiUi() {
   if (lightOption.disabled) els.aiLevel.value = 'strong';
 
   const ai = aiSettings();
-  const notes = ['The large preview shows the sliders only. Click a spot in it to try AI there.'];
+  els.aiAbout.textContent += ' The preview shows the sliders only; click a spot in it to try AI there.';
+  const notes = [];
   const limitMp = MAX_OUTPUT_PIXELS / ai.scale ** 2 / 1e6;
   if (isMobile && limitMp < MOBILE_WARN_PIXELS / 1e6) {
-    notes.push(`On this phone, photos above ${limitMp.toFixed(0)} MP are reduced first so results stay under ${MAX_OUTPUT_PIXELS / 1e6} MP.`);
+    els.aiAbout.textContent += ` On this phone, photos above ${limitMp.toFixed(0)} MP are reduced first so results stay under ${MAX_OUTPUT_PIXELS / 1e6} MP.`;
   }
   const { info } = state.ai;
   if (info) notes.push(`Runs on ${backendLabel(info)}.`);
   if (info?.backend === 'wasm') notes.push(`Without WebGPU it is slower${info.threads > 1 ? '' : ', and single-threaded until the next page load'}.`);
   els.aiNote.textContent = notes.join(' ');
+}
+
+/** Points out a slider that repeats the AI mode's job. */
+function updateOverlap() {
+  const overlap = AI_OVERLAPS[aiChoice()];
+  const active = Boolean(overlap) && state.params[overlap.slider] > 0;
+  els.aiOverlap.hidden = !active;
+  if (!active) return;
+  els.aiOverlapText.textContent = overlap.text;
+  els.aiOverlapFix.textContent = overlap.fix;
 }
 
 function durationText(ms) {
@@ -558,10 +767,11 @@ function drawTo(canvas, image, width, height) {
 }
 
 /** Runs AI on a small area of the selected photo, at full resolution, and shows it next to the original. */
-async function tryAi() {
+async function tryAi(at) {
   if (state.running || state.trying || !state.selected) return;
   const { file } = state.selected;
-  const point = state.tryPoint;
+  const { zoom } = state;
+  const point = at ?? (zoom ? { x: (zoom.area.x + zoom.area.w / 2) / zoom.image.width, y: (zoom.area.y + zoom.area.h / 2) / zoom.image.height } : state.tryPoint);
   const ai = aiSettings();
   const params = { ...state.params };
   state.trying = true;
@@ -604,8 +814,7 @@ async function initAi() {
   try {
     state.manifest = await loadManifest();
   } catch (e) {
-    els.aiOn.disabled = true;
-    els.aiNote.textContent = `AI Enhance is unavailable: ${errorText(e)}`;
+    els.aiAbout.textContent = `AI Enhance is unavailable: ${errorText(e)}`;
     return;
   }
   const chosen = chosenVersion(state.manifest);
@@ -637,13 +846,17 @@ els.controls.addEventListener('input', (event) => {
     scheduleRender();
   }
   updateOutputs();
+  updateOverlap();
+  refreshSaved();
 });
 for (const slider of sliders) {
   slider.addEventListener('dblclick', () => {
     resetSlider(slider);
     readParams();
     updateOutputs();
+    updateOverlap();
     scheduleRender();
+    refreshSaved();
   });
 }
 els.controls.addEventListener('submit', (event) => event.preventDefault());
@@ -652,7 +865,9 @@ els.reset.addEventListener('click', () => {
   sliders.forEach(resetSlider);
   readParams();
   updateOutputs();
+  updateOverlap();
   scheduleRender();
+  refreshSaved();
 });
 
 // Before/after: hold with pointer, or hold Space/Enter while the button has focus.
@@ -673,14 +888,71 @@ els.compare.addEventListener('keyup', () => setBypass(false));
 els.compare.addEventListener('blur', () => setBypass(false));
 
 els.saveMode.addEventListener('change', updateFolderUi);
-for (const control of [els.aiOn, els.aiMode, els.aiLevel, els.aiScale]) control.addEventListener('change', updateAiUi);
-els.aiTry.addEventListener('click', tryAi);
-els.preview.addEventListener('click', (event) => {
-  if (els.aiTry.disabled) return;
-  const box = els.preview.getBoundingClientRect();
-  state.tryPoint = { x: (event.clientX - box.left) / box.width, y: (event.clientY - box.top) / box.height };
-  tryAi();
+els.aiOverlapFix.addEventListener('click', () => {
+  resetSlider($(AI_OVERLAPS[aiChoice()].slider));
+  readParams();
+  updateOutputs();
+  updateOverlap();
+  scheduleRender();
+  refreshSaved();
+  els.aiChoices.find((radio) => radio.checked).focus();
 });
+for (const control of [...els.aiChoices, els.aiLevel, els.aiScale]) control.addEventListener('change', updateAiUi);
+els.aiTry.addEventListener('click', () => tryAi());
+
+// Preview: double-click zooms, a drag moves the zoomed photo, a single click tries AI there when a mode is on.
+let clickTimer = 0;
+let drag = null;
+els.preview.addEventListener('click', (event) => {
+  clearTimeout(clickTimer);
+  if (els.aiTry.disabled || event.detail > 1 || drag?.moved) return;
+  const point = photoPoint(event);
+  clickTimer = setTimeout(() => {
+    state.tryPoint = point;
+    tryAi(point);
+  }, DOUBLE_CLICK_MS);
+});
+els.preview.addEventListener('dblclick', (event) => {
+  clearTimeout(clickTimer);
+  if (state.zoom) zoomOut();
+  else zoomIn(photoPoint(event));
+});
+els.preview.addEventListener('pointerdown', (event) => {
+  drag = null;
+  if (!state.zoom || event.button !== 0) return;
+  els.preview.setPointerCapture(event.pointerId);
+  drag = { x: event.clientX, y: event.clientY, active: true, moved: false };
+});
+els.preview.addEventListener('pointermove', (event) => {
+  if (!drag?.active || !state.zoom) return;
+  const dx = event.clientX - drag.x;
+  const dy = event.clientY - drag.y;
+  if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+  drag.moved = true;
+  drag.x = event.clientX;
+  drag.y = event.clientY;
+  els.stage.classList.add('panning');
+  const dpr = window.devicePixelRatio || 1;
+  panBy(-dx * dpr, -dy * dpr);
+});
+els.preview.addEventListener('lostpointercapture', () => {
+  if (drag) drag.active = false;
+  els.stage.classList.remove('panning');
+});
+els.preview.addEventListener('keydown', (event) => {
+  if (!state.zoom) return;
+  const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+  if (step) panBy(step[0] * PAN_STEP, step[1] * PAN_STEP);
+  else if (event.key === 'Escape') {
+    zoomOut();
+    els.zoom.focus();
+  } else return;
+  event.preventDefault();
+});
+els.zoom.addEventListener('click', () => (state.zoom ? zoomOut() : zoomIn(state.tryPoint)));
+new ResizeObserver(() => {
+  if (state.zoom?.area) panBy(0, 0);
+}).observe(els.stage);
 els.aiVersion.addEventListener('change', () => {
   saveVersionChoice(els.aiVersion.value, state.manifest);
   state.ai.info = null;
@@ -690,6 +962,24 @@ els.chooseFolder.addEventListener('click', chooseFolder);
 els.process.addEventListener('click', processAll);
 els.cancel.addEventListener('click', cancelAll);
 els.clear.addEventListener('click', clearItems);
+els.undoClear.addEventListener('click', undoClear);
+els.showFailed.addEventListener('click', () => {
+  showSection('photos');
+  const item = state.items.find((i) => i.status === 'failed');
+  item?.button.parentElement.scrollIntoView({ block: 'center' });
+  item?.button.focus();
+});
+els.tabs.addEventListener('click', (event) => {
+  if (event.target.dataset.show) showSection(event.target.dataset.show);
+});
+// After the per-control handlers, which may adjust other AI fields.
+els.controls.addEventListener('change', refreshSaved);
+window.addEventListener('beforeunload', (event) => {
+  if (state.running) event.preventDefault();
+});
+
+els.addPhotos.addEventListener('click', () => els.fileInput.click());
+els.addFolder.addEventListener('click', () => els.folderInput.click());
 
 for (const input of [els.fileInput, els.folderInput]) {
   input.addEventListener('change', () => {
@@ -697,12 +987,17 @@ for (const input of [els.fileInput, els.folderInput]) {
     input.value = '';
   });
 }
-els.stage.addEventListener('dragover', (event) => {
+// Files are accepted anywhere: a near miss would make the browser open the photo and lose the list.
+window.addEventListener('dragover', (event) => {
+  if (!event.dataTransfer?.types.includes('Files')) return;
   event.preventDefault();
   els.stage.classList.add('dragging');
 });
-els.stage.addEventListener('dragleave', () => els.stage.classList.remove('dragging'));
-els.stage.addEventListener('drop', (event) => {
+window.addEventListener('dragleave', (event) => {
+  if (!event.relatedTarget) els.stage.classList.remove('dragging');
+});
+window.addEventListener('drop', (event) => {
+  if (!event.dataTransfer?.types.includes('Files')) return;
   event.preventDefault();
   els.stage.classList.remove('dragging');
   addFiles(event.dataTransfer?.files ?? []);
@@ -747,8 +1042,7 @@ loadOutputFolder().then((dir) => {
 });
 try {
   getRenderer();
+  updateQueueUi();
 } catch (e) {
   setStatus(errorText(e), true);
-  els.fileInput.disabled = true;
-  els.folderInput.disabled = true;
 }

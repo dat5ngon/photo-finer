@@ -14,27 +14,32 @@
   <header>
     <h1>Photo Finer</h1>
     <p class="tagline">Runs in your browser. Photos never leave this device.</p>
-    <label class="button primary">
-      Add photos
-      <input id="file-input" type="file" accept="image/*" multiple hidden>
-    </label>
-    <label class="button">
-      Add folder
-      <input id="folder-input" type="file" webkitdirectory multiple hidden>
-    </label>
+    <button id="add-photos" type="button" class="button primary">Add photos</button>
+    <button id="add-folder" type="button" class="button">Add folder</button>
+    <input id="file-input" type="file" accept="image/*" multiple hidden>
+    <input id="folder-input" type="file" webkitdirectory multiple hidden>
   </header>
 
   <main>
     <section id="stage" class="stage" aria-label="Photo preview">
       <div id="drop-hint" class="drop-hint">
         <p>Drop photos here or use <strong>Add photos</strong>.</p>
-        <p class="hint">The sliders apply to every photo in the list.</p>
       </div>
-      <canvas id="preview" hidden></canvas>
+      <canvas id="preview" role="img" aria-label="Photo preview" hidden></canvas>
+      <button id="zoom" type="button" class="button zoom" aria-pressed="false" hidden>Zoom to 100%</button>
     </section>
 
-    <aside class="panel" aria-label="Photos and adjustments">
-      <section class="queue" aria-label="Photo list">
+    <aside id="panel" class="panel" data-tab="photos" aria-label="Photos and adjustments">
+      <!-- Shown on phones only, where one section fits at a time. -->
+      <nav id="tabs" class="tabs" aria-label="Panel sections">
+        <button type="button" data-show="photos" aria-pressed="true">Photos</button>
+        <button type="button" data-show="adjust" aria-pressed="false">Adjust</button>
+        <button type="button" data-show="ai" aria-pressed="false">AI</button>
+        <button type="button" data-show="export" aria-pressed="false">Export</button>
+      </nav>
+
+      <div class="panel-scroll">
+      <section class="queue" data-section="photos" aria-label="Photo list">
         <div class="row queue-head">
           <h2>Photos <span id="count" class="count">0</span></h2>
           <button id="clear" type="button" class="button small" disabled>Clear</button>
@@ -43,6 +48,8 @@
       </section>
 
       <form id="controls" class="controls" autocomplete="off">
+        <section class="controls" data-section="adjust" aria-label="Adjust">
+        <p id="scope-note" class="hint" hidden></p>
         <div class="control">
           <label for="exposure">Exposure <output for="exposure"></output></label>
           <input id="exposure" name="exposure" type="range" min="-2" max="2" step="0.05" value="0">
@@ -69,17 +76,21 @@
           <button id="compare" type="button" class="button" disabled>Hold to compare</button>
           <button id="reset" type="button" class="button" disabled>Reset all</button>
         </div>
+        </section>
 
-        <fieldset class="export">
+        <fieldset class="export" data-section="ai">
           <legend>AI Enhance</legend>
-          <label class="check"><input id="ai-on" type="checkbox"> Use AI</label>
-          <div class="row">
-            <label for="ai-mode">Mode</label>
-            <select id="ai-mode">
-              <option value="finer">Smart Finer (same size)</option>
-              <option value="denoise">Smart Denoise (same size)</option>
-              <option value="upscale">Upscale</option>
-            </select>
+          <div id="ai-choice" class="segments" role="radiogroup" aria-label="AI mode">
+            <label><input type="radio" name="ai-choice" value="off" checked><span>Off</span></label>
+            <label><input type="radio" name="ai-choice" value="finer"><span>Finer</span></label>
+            <label><input type="radio" name="ai-choice" value="denoise"><span>Denoise</span></label>
+            <label><input type="radio" name="ai-choice" value="upscale"><span>Upscale</span></label>
+          </div>
+          <p id="ai-about" class="hint"></p>
+          <div id="ai-options" class="ai-options" hidden>
+          <div id="ai-overlap" class="notice" hidden>
+            <span id="ai-overlap-text"></span>
+            <button id="ai-overlap-fix" type="button" class="link"></button>
           </div>
           <div id="ai-level-row" class="row">
             <label for="ai-level">Level</label>
@@ -99,18 +110,22 @@
             <label for="ai-strength">AI strength <output for="ai-strength"></output></label>
             <input id="ai-strength" type="range" min="10" max="100" step="5" value="100">
           </div>
-          <div class="row">
-            <label for="ai-version">Model</label>
-            <select id="ai-version" disabled>
-              <option>Loading...</option>
-            </select>
-          </div>
           <button id="ai-try" type="button" class="button" disabled>Try AI on this photo</button>
-          <p id="ai-note" class="hint">Slower than the sliders: it runs only when you process photos.</p>
+          <details class="advanced">
+            <summary>Advanced</summary>
+            <div class="row">
+              <label for="ai-version">Model</label>
+              <select id="ai-version" disabled>
+                <option>Loading...</option>
+              </select>
+            </div>
+            <p id="ai-note" class="hint"></p>
+          </details>
           <p id="feedback-note" class="hint" hidden>You can rate AI results in the photo list. A rating sends only good or bad, the AI mode and size, the model version, GPU or CPU, and phone or desktop: never the photo or its name.</p>
+          </div>
         </fieldset>
 
-        <fieldset class="export">
+        <fieldset class="export" data-section="export">
           <legend>Export</legend>
           <div class="row">
             <label for="format">Format</label>
@@ -134,14 +149,20 @@
             <span id="folder-name" class="folder-name">No folder chosen</span>
             <button id="choose-folder" type="button" class="button small">Choose</button>
           </div>
-          <progress id="progress" value="0" max="1" hidden></progress>
-          <div class="row">
-            <button id="process" type="button" class="button primary" disabled>Process photos</button>
-            <button id="cancel" type="button" class="button" hidden>Cancel</button>
-          </div>
         </fieldset>
       </form>
-      <p id="status" class="status" role="status" aria-live="polite"></p>
+      </div>
+
+      <div class="action-bar">
+        <progress id="progress" value="0" max="1" aria-label="Batch progress" hidden></progress>
+        <div class="row">
+          <button id="process" type="button" class="button primary" disabled>Process photos</button>
+          <button id="cancel" type="button" class="button" hidden>Cancel</button>
+        </div>
+        <p id="status" class="status" role="status" aria-live="polite"></p>
+        <button id="show-failed" type="button" class="link error" hidden></button>
+        <button id="undo-clear" type="button" class="link" hidden>Undo clear</button>
+      </div>
     </aside>
   </main>
 

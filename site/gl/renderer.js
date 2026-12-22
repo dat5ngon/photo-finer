@@ -9,7 +9,7 @@ export const DEFAULT_PARAMS = Object.freeze({
   denoise: 0,
 });
 
-const UNIFORMS = ['u_image', 'u_texel', 'u_exposure', 'u_contrast', 'u_saturation', 'u_sharpen', 'u_denoise', 'u_bypass'];
+const UNIFORMS = ['u_view', 'u_image', 'u_texel', 'u_exposure', 'u_contrast', 'u_saturation', 'u_sharpen', 'u_denoise', 'u_bypass'];
 
 /** WebGL2 adjustment pipeline that draws one image into one canvas. */
 export class Renderer {
@@ -21,6 +21,7 @@ export class Renderer {
     this.canvas = canvas;
     this.options = options;
     this.source = null;
+    this.view = null;
     this.#init();
   }
 
@@ -31,30 +32,40 @@ export class Renderer {
   /** Re-creates GL objects after a lost context is restored, then re-uploads the last image. */
   restore() {
     this.#init();
-    if (this.source) this.setImage(this.source);
+    if (!this.source) return;
+    const { view } = this;
+    this.setImage(this.source);
+    if (view) this.setView(view);
   }
 
   /** @param {ImageBitmap | HTMLCanvasElement} source kept for context restore; the caller owns it */
   setImage(source) {
     const { gl } = this;
     this.source = source;
-    this.canvas.width = source.width;
-    this.canvas.height = source.height;
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
-    gl.viewport(0, 0, source.width, source.height);
+    this.setView({ x: 0, y: 0, w: source.width, h: source.height });
+  }
+
+  /** Shows only this part of the image, in image pixels, one per canvas pixel. */
+  setView(view) {
+    this.view = view;
+    if (this.canvas.width !== view.w) this.canvas.width = view.w;
+    if (this.canvas.height !== view.h) this.canvas.height = view.h;
+    this.gl.viewport(0, 0, view.w, view.h);
   }
 
   /** @param {typeof DEFAULT_PARAMS} params @param {boolean} [bypass] draw the untouched image */
   render(params, bypass = false) {
-    const { gl, loc, source } = this;
+    const { gl, loc, source, view } = this;
     if (!source || gl.isContextLost()) return;
     gl.useProgram(this.program);
     gl.bindVertexArray(this.vao);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.uniform1i(loc.u_image, 0);
+    gl.uniform4f(loc.u_view, view.x / source.width, view.y / source.height, view.w / source.width, view.h / source.height);
     gl.uniform2f(loc.u_texel, 1 / source.width, 1 / source.height);
     gl.uniform1f(loc.u_exposure, params.exposure);
     gl.uniform1f(loc.u_contrast, params.contrast);

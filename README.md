@@ -8,6 +8,7 @@ Browser-only photo enhancer. Photos never leave the device. Plan: `ideas/Client-
 - Phase 2 (batch and save): add many photos or a whole folder, apply the same settings to all, process them in parallel Web Workers, and save each result to a chosen folder as it finishes (Chrome, Edge, Opera desktop) or download everything as one ZIP (other browsers).
 - Phase 3 (AI Enhance v1): 2x or 4x upscaling with the Real-ESRGAN compact model through ONNX Runtime Web, on WebGPU when available and WASM otherwise; model version picker with rollback; Service Worker for offline use and model caching.
 - AI modes (model v2): Smart Finer and Smart Denoise (Light or Strong) at the same size, Upscale 2x or 4x, an AI strength slider, and a quick try-out on a spot of the photo with a time estimate.
+- Editing UI: one-screen layout with the photo and Process always visible (tabs on phones), thumbnails, 100% zoom that matches the saved file pixel for pixel, Saved or Changed status, and Undo after Clear.
 - Phase 4 (fine-tuning tools): training, evaluation with the release gate, quantization, packaging and a Colab notebook in `training/`. Smoke-tested on CPU; the first real fine-tune (model v3) needs our photo pairs.
 - Phase 5 (feedback loop, ratings only): Good and Bad buttons on AI results, sent to a Cloudflare Worker in `feedback/`. Off until the Worker is deployed and `site/config.json` names it. Photo uploads wait for Legal review, as the plan says.
 
@@ -28,7 +29,8 @@ Then open http://localhost:8080. `serve.py` serves `site/` with the right MIME t
 - `site/lib/save.js`: folder saving (File System Access API, folder remembered in IndexedDB) and ZIP download.
 - `site/lib/zip.js`, `site/lib/crc32.js`: a small store-only ZIP writer, used instead of JSZip because JPEG and WebP gain nothing from deflate and it avoids a dependency.
 - `site/lib/ai.js`, `site/workers/ai.worker.js`: AI Enhance. One worker, one photo at a time, fixed-size padded tiles (256 px on WebGPU, 192 px on WASM) so WebGPU compiles its shaders once.
-- `site/lib/tile.js`: pixel math for AI tiles (shrink, sharpen, edge mirroring); tests in `site-tests/`, run with `node --test site-tests/tile.test.mjs`.
+- `site/lib/tile.js`, `site/lib/view.js`: pixel math for AI tiles and the 100% view; tests in `site-tests/`, run with `node --test site-tests/tile.test.mjs site-tests/view.test.mjs`.
+- `site/lib/thumbs.js`: thumbnails, made one at a time as they scroll into view.
 - `site/models/`: published model versions and `manifest.json` (see `site/models/README.md`).
 - `site/vendor/`: pinned third-party files (see each folder's `VENDOR.md`).
 - `site/sw.js`: Service Worker. Network first for app files, cache first for versioned vendor and model files, and COOP/COEP headers so WASM can use threads (GitHub Pages cannot set headers).
@@ -48,7 +50,8 @@ Then open http://localhost:8080. `serve.py` serves `site/` with the right MIME t
 
 ## Other notes
 
-- Preview renders a screen-sized copy; export renders the full image. Sharpen and denoise work in pixels, so the preview shows them weaker than the export on large photos.
+- The fitted preview renders a screen-sized copy, so Sharpen and Denoise look weaker there than in the saved file. The 100% view uses the full-size photo and the export shader; it holds the decoded photo in memory (about 48 MB for 12 MP) until you leave it.
+- Preview gestures: double-click zooms, a drag or the arrow keys move the zoomed photo, Escape leaves it, and a single click tries AI there when a mode is on.
 - Folder saving never overwrites: a second run writes `name-enhanced-1.jpg` and so on.
 - ZIP mode keeps all results in memory until the batch ends; archives split at 1.5 GB.
 - Limits: 500 photos per list, 200 MB per file. HEIC and RAW files cannot be decoded by most browsers.
