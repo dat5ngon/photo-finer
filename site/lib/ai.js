@@ -6,9 +6,14 @@ const VERSION_KEY = 'modelVersion';
 const USED_KEY = 'aiUsed';
 const SEEN_KEY = 'modelSeen';
 
-/** Output size cap: 4x of a 12 MP photo is 192 MP, beyond what a browser tab can hold. */
-export const MAX_OUTPUT_PIXELS = isMobile ? 16e6 : 48e6;
-export const MOBILE_WARN_PIXELS = 12e6;
+/** Output size cap: 4x of a 12 MP photo is 192 MP, beyond what a browser tab can hold. Safari reloaded the page at 16 MP. */
+export const MAX_OUTPUT_PIXELS = isMobile ? 12.3e6 : 48e6; // 12.3: a 12 MP iPhone photo is 4032 x 3024
+
+/** 12.3e6 -> "12", 0.77e6 -> "0.8" */
+export function megapixels(pixels) {
+  const mp = pixels / 1e6;
+  return String(mp >= 10 ? Math.round(mp) : Number(mp.toFixed(1)));
+}
 
 /**
  * What each mode runs: the model variant, the output scale (null: the user picks 2x or 4x) and the
@@ -118,7 +123,7 @@ export class AiEnhancer {
   async load(version, variant) {
     if (this.info?.version === version.id && this.info.variant === variant) return this.info;
     this.info = null;
-    this.info = await this.#call({ type: 'load', version, variant });
+    this.info = await this.#call({ type: 'load', version, variant, lowMemory: isMobile });
     localStorage.setItem(USED_KEY, '1');
     return this.info;
   }

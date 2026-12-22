@@ -13,19 +13,21 @@ import {
   hasVariant,
   loadManifest,
   MAX_OUTPUT_PIXELS,
-  MOBILE_WARN_PIXELS,
+  megapixels,
   prefetchNewVersion,
   saveVersionChoice,
 } from './lib/ai.js';
 import {
   canPickFolder,
   downloadFile,
+  dropStoredResults,
   ensureWriteAccess,
   extensionFor,
   FolderTarget,
   loadOutputFolder,
   outputName,
   pickOutputFolder,
+  restoreResults,
   ZipTarget,
 } from './lib/save.js';
 
@@ -33,6 +35,7 @@ const MAX_FILE_BYTES = 200 * 1024 * 1024;
 const MAX_FILES = 500;
 const MAX_PREVIEW_EDGE = 2048;
 const TRY_SIZE = 256;
+const ZIP_NAME = 'enhanced-photos';
 const DOUBLE_CLICK_MS = 250;
 const PAN_STEP = 80;
 const AI_ABOUT = {
@@ -107,6 +110,7 @@ const els = {
   results: $('results'),
   saveResult: $('save-result'),
   downloadResult: $('download-result'),
+  discardResult: $('discard-result'),
   showFailed: $('show-failed'),
   undoClear: $('undo-clear'),
   scopeNote: $('scope-note'),
@@ -133,7 +137,7 @@ const state = {
   /** At 100%: the full-size image and the visible part of it. Null when the photo is fitted. */
   zoom: null,
   cancelRequested: false,
-  /** Finished files waiting for a tap (Safari): { files, next, unsaved }. Kept until the next run. */
+  /** Finished files waiting for a tap (Safari): { files, next, unsaved, restored }. Kept until the next run. */
   results: null,
   runner: null,
   outputDir: null,
@@ -509,7 +513,7 @@ async function chooseFolder() {
 
 /** Must run straight from the click: the folder picker and permission prompt need a user gesture. */
 async function openTarget() {
-  if (els.saveMode.value !== 'folder') return new ZipTarget('enhanced-photos');
+  if (els.saveMode.value !== 'folder') return new ZipTarget(ZIP_NAME);
   if (!state.outputDir && !(await chooseFolder())) return null;
   if (!(await ensureWriteAccess(state.outputDir))) {
     setStatus('No permission to save in that folder. Choose it again or save as ZIP.', true);
@@ -526,8 +530,9 @@ function canShare(file) {
   return navigator.canShare({ files: [new File([blob], file.name, { type: blob.type })] });
 }
 
-function setResults(files) {
-  state.results = files?.length ? { files, next: 0, unsaved: true } : null;
+/** @param {boolean} [restored] true for files kept from before a page reload */
+function setResults(files, restored = false) {
+  state.results = files?.length ? { files, next: 0, unsaved: true, restored } : null;
   updateResults();
 }
 
@@ -539,11 +544,12 @@ function updateResults() {
   const file = results.files[results.next];
   const what = file.name.endsWith('.zip') ? 'ZIP' : 'photo';
   const part = results.files.length > 1 ? ` ${results.next + 1} of ${results.files.length}` : '';
-  els.saveResult.textContent = `Save ${what}${part}${results.unsaved ? '' : ' again'}`;
+  els.saveResult.textContent = `Save ${what}${part}${results.unsaved ? (results.restored ? ' from last time' : '') : ' again'}`;
   els.saveResult.classList.toggle('primary', results.unsaved);
   els.results.classList.toggle('done', !results.unsaved);
   results.share = canShare(file);
   els.downloadResult.hidden = !results.share;
+  els.discardResult.hidden = !results.restored;
 }
 
 /** Moves on to the next part, or marks the photos saved after the last one. */
@@ -580,9 +586,17 @@ async function saveResult() {
     if (state.results !== results) return;
     setStatus(`Shared ${file.name}.`);
     resultSaved();
+    // Only here: a plain download gives no sign that it worked, so its stored copy stays until the next run.
+    if (!results.unsaved) dropStoredResults();
   } catch (e) {
     if (e?.name !== 'AbortError') setStatus(`Could not open the share menu (${errorText(e)}). Use Download instead.`, true);
   }
+}
+
+function discardResult() {
+  dropStoredResults();
+  setResults(null);
+  setStatus('Discarded.');
 }
 
 // ---- Batch processing ----
@@ -624,6 +638,7 @@ async function processAll() {
   const savedKey = settingsKey();
   els.showFailed.hidden = true;
   setResults(null);
+  if (isMobile) zoomOut(); // frees the full-size photo
 
   setRunning(true);
   state.cancelRequested = false;
@@ -646,17 +661,18 @@ async function processAll() {
       aiInfo = await loadAi(ai);
       where += ` and ${ai.label} on ${backendLabel(aiInfo)}`;
     }
+    await dropStoredResults();
     const startedAt = performance.now();
     setStatus(`Processing ${plural(items.length, 'photo')} with ${where}...`);
 
-    // With AI on, at most two photos are in flight so decoded images do not pile up in memory.
-    await forEachLimited(items, useAi ? 2 : items.length, async (item) => {
+    // With AI on, few photos are in flight so decoded images do not pile up in memory.
+    await forEachLimited(items, useAi ? (isMobile ? 1 : 2) : items.length, async (item) => {
       try {
         if (state.cancelRequested) throw Object.assign(new Error('cancelled'), { name: 'CancelError' });
         let result;
         if (useAi) {
           const adjusted = await runner.run(
-            { file: item.file, params, options: { ...options, output: 'bitmap' } },
+            { file: item.file, params, options: { ...options, output: 'bitmap', maxPixels: aiInputLimit(ai) } },
             () => setItemStatus(item, 'working'),
           );
           setItemStatus(item, 'enhancing');
@@ -664,8 +680,8 @@ async function processAll() {
             setItemStatus(item, 'enhancing', `${Math.round((p.done / p.total) * 100)}%`);
             setStatus(`${progressText()}; AI on ${item.file.name}: ${Math.round((p.done / p.total) * 100)}%, about ${Math.ceil(p.etaMs / 1000)} s left`);
           });
-          if (result.resized) notes.add(`some photos were reduced before AI to keep results under ${MAX_OUTPUT_PIXELS / 1e6} MP`);
-          if (adjusted.resized) notes.add("some photos were downscaled to fit this device's limits");
+          if (result.resized || (isMobile && adjusted.resized)) notes.add(`some photos were reduced before AI to keep results under ${megapixels(MAX_OUTPUT_PIXELS)} MP`);
+          else if (adjusted.resized) notes.add("some photos were downscaled to fit this device's limits");
         } else {
           result = await runner.run({ file: item.file, params, options }, () => setItemStatus(item, 'working'));
           if (result.resized) notes.add("some photos were downscaled to fit this device's limits");
@@ -785,6 +801,11 @@ function aiSettings() {
   };
 }
 
+/** On phones, photos are reduced before the sliders and AI run: a 24 MP photo at full size is too much for Safari. */
+function aiInputLimit(ai) {
+  return isMobile ? MAX_OUTPUT_PIXELS / ai.scale ** 2 : undefined;
+}
+
 async function loadAi(ai) {
   setStatus(`Loading AI model ${ai.version.id} for ${ai.label}...`);
   const info = await state.ai.load(ai.version, ai.variant);
@@ -813,9 +834,8 @@ function updateAiUi() {
   const ai = aiSettings();
   els.aiAbout.textContent += ' The preview shows the sliders only; click a spot in it to try AI there.';
   const notes = [];
-  const limitMp = MAX_OUTPUT_PIXELS / ai.scale ** 2 / 1e6;
-  if (isMobile && limitMp < MOBILE_WARN_PIXELS / 1e6) {
-    els.aiAbout.textContent += ` On this phone, photos above ${limitMp.toFixed(0)} MP are reduced first so results stay under ${MAX_OUTPUT_PIXELS / 1e6} MP.`;
+  if (isMobile) {
+    els.aiAbout.textContent += ` On this phone, photos above ${megapixels(aiInputLimit(ai))} MP are reduced first so results stay under ${megapixels(MAX_OUTPUT_PIXELS)} MP.`;
   }
   const { info } = state.ai;
   if (info) notes.push(`Runs on ${backendLabel(info)}.`);
@@ -862,7 +882,7 @@ async function tryAi(at) {
     setStatus(`Trying ${ai.label} on ${file.name}...`);
     state.runner ??= createRunner();
     const runner = await state.runner;
-    const { bitmap, width, height } = await runner.run({ file, params, options: { output: 'bitmap' } });
+    const { bitmap, width, height } = await runner.run({ file, params, options: { output: 'bitmap', maxPixels: aiInputLimit(ai) } });
     const w = Math.min(TRY_SIZE, width);
     const h = Math.min(TRY_SIZE, height);
     const x = Math.round(Math.min(width - w, Math.max(0, point.x * width - w / 2)));
@@ -1045,6 +1065,7 @@ els.clear.addEventListener('click', clearItems);
 els.undoClear.addEventListener('click', undoClear);
 els.saveResult.addEventListener('click', saveResult);
 els.downloadResult.addEventListener('click', downloadResult);
+els.discardResult.addEventListener('click', discardResult);
 els.showFailed.addEventListener('click', () => {
   showSection('photos');
   const item = state.items.find((i) => i.status === 'failed');
@@ -1118,6 +1139,11 @@ initFeedback().then((on) => {
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').catch((e) => setStatus(`Offline support is off: ${errorText(e)}`, true));
 }
+restoreResults(ZIP_NAME).then((files) => {
+  if (!files.length || state.running || state.results) return;
+  setResults(files, true);
+  setStatus('Your last result is still on this device.');
+});
 loadOutputFolder().then((dir) => {
   state.outputDir = dir;
   updateFolderUi();

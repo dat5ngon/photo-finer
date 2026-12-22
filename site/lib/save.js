@@ -7,6 +7,8 @@ const EXTENSIONS = { 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/png': 'pn
 const DB_NAME = 'photo-finer';
 const STORE = 'kv';
 const FOLDER_KEY = 'outputDir';
+const RESULT_PREFIX = 'result:';
+const resultRange = () => IDBKeyRange.bound(RESULT_PREFIX, `${RESULT_PREFIX}~`);
 
 export function extensionFor(type) {
   return EXTENSIONS[type] ?? 'img';
@@ -135,6 +137,25 @@ export class FolderTarget {
   }
 }
 
+/** Deletes the results kept on this device for recovery. */
+export async function dropStoredResults() {
+  if (savesOnTap) await withStore('readwrite', (store) => store.delete(resultRange())).catch(() => {});
+}
+
+/** Files from a run that ended in a page reload before they were saved, as ZipTarget.files; empty if none. */
+export async function restoreResults(baseName) {
+  if (!savesOnTap) return [];
+  try {
+    const entries = await withStore('readonly', (store) => store.getAll(resultRange()));
+    const target = new ZipTarget(baseName);
+    for (const entry of entries) target.collect(entry);
+    await target.finish();
+    return target.files;
+  } catch {
+    return [];
+  }
+}
+
 let tapUrl = null;
 
 /** Downloads a finished file from its own bytes, with a fresh link each time so a failed save can be repeated. */
@@ -161,6 +182,7 @@ export class ZipTarget {
   #names = new Set();
   #first = null;
   #partsSaved = 0;
+  #stored = 0;
 
   constructor(baseName) {
     this.#baseName = baseName;
@@ -180,10 +202,20 @@ export class ZipTarget {
         throw new Error('the browser lost the finished photo, probably because memory ran low. Try a smaller size or fewer photos');
       }
     }
-    if (!this.#zip.fits(blob.size)) this.#flush();
-    this.#zip.add(finalName, data, crc);
-    this.#first ??= { name: finalName, data, type: blob.type };
+    const entry = { name: finalName, data, type: blob.type, crc };
+    this.collect(entry);
+    if (savesOnTap) {
+      // Safari may reload the page when memory runs low; the copy on this device survives that.
+      const key = RESULT_PREFIX + String(this.#stored++).padStart(6, '0');
+      await withStore('readwrite', (store) => store.put(entry, key)).catch(() => {});
+    }
     return finalName;
+  }
+
+  collect({ name, data, type, crc }) {
+    if (!this.#zip.fits(data.size ?? data.byteLength)) this.#flush();
+    this.#zip.add(name, data, crc);
+    this.#first ??= { name, data, type };
   }
 
   async finish() {

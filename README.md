@@ -44,7 +44,8 @@ Then open http://localhost:8080. `serve.py` serves `site/` with the right MIME t
 - Smart Finer uses the detail-keeping weights plus a light sharpen. Smart Denoise uses a half blend (Light) or the main model (Strong). `AI_MODES` in `site/lib/ai.js` holds the settings; `training/README.md` has the measurements.
 - A version without variants (v1, or a new fine-tune) runs Smart Finer on its main model and turns Denoise Light off.
 - Measured on an Intel Gen12 integrated GPU (WebGPU, fp16): 4x of a 1 MP photo takes about 14 s, so the plan's 10 s target needs a faster GPU. WASM with 4 threads: about 25 s per megapixel.
-- Output is capped at 48 MP on desktop and 16 MP on phones; larger photos are reduced before AI, and the app says so.
+- Output is capped at 48 MP on desktop and about 12 MP on phones; larger photos are reduced before AI, and the app says so.
+- Phones use less memory, because Safari reloaded the page after AI runs: 128 px tiles, one photo at a time, photos reduced before the sliders run, and the model unloaded before each result is encoded. Measured in Edge with a 24 MP photo (browser included): peak 1.9 GB down to 1.2 GB, and 1.2 GB down to 0.7 GB at the finish.
 - int8 quantization lost too much quality (28.5 dB PSNR against fp32), so the WASM path uses fp32.
 - The page's CSP does not allow WASM; ONNX Runtime runs only inside the AI worker.
 
@@ -53,7 +54,7 @@ Then open http://localhost:8080. `serve.py` serves `site/` with the right MIME t
 - The fitted preview renders a screen-sized copy, so Sharpen and Denoise look weaker there than in the saved file. The 100% view uses the full-size photo and the export shader; it holds the decoded photo in memory (about 48 MB for 12 MP) until you leave it.
 - Preview gestures: double-click zooms, a drag or the arrow keys move the zoomed photo, Escape leaves it, and a single click tries AI there when a mode is on.
 - Folder saving never overwrites: a second run writes `name-enhanced-1.jpg` and so on.
-- Safari, and every browser on iPhone and iPad: nothing downloads by itself. The app keeps the finished bytes in page memory until the next run and shows a Save button; on iPhone and iPad it opens the share sheet, with a plain download as the alternative. This avoids Safari's "WebKitBlobResource error 1", seen after AI runs; the exact cause is not confirmed. The AI worker is shut down after each batch there to free memory. See `site/lib/device.js`.
+- Safari, and every browser on iPhone and iPad: nothing downloads by itself. The app keeps the finished bytes in page memory until the next run, plus a copy in IndexedDB that survives a page reload (deleted after sharing, on Discard, or at the next run), and shows a Save button; on iPhone and iPad it opens the share sheet, with a plain download as the alternative. This avoids Safari's "WebKitBlobResource error 1", seen after AI runs; the exact cause is not confirmed. The AI worker is shut down after each batch there to free memory. See `site/lib/device.js`.
 - ZIP mode keeps all results in memory until the batch ends; archives split at 1.5 GB.
 - Limits: 500 photos per list, 200 MB per file. HEIC and RAW files cannot be decoded by most browsers.
 - To turn the Service Worker's cross-origin isolation off, set `ISOLATE = false` in `site/sw.js`.

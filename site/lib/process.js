@@ -13,13 +13,14 @@ export function fitWithin(width, height, maxWidth, maxHeight) {
  * Decodes, adjusts and encodes one photo at full size. Works in a worker (OffscreenCanvas) and on the main thread.
  * @param {File} file
  * @param {object} params slider values, see DEFAULT_PARAMS
- * @param {{ type: string, quality: number, output?: 'blob' | 'bitmap' }} options 'bitmap' skips encoding, for AI Enhance
+ * @param {{ type: string, quality: number, output?: 'blob' | 'bitmap', maxPixels?: number }} options
+ *   'bitmap' skips encoding, for AI Enhance; maxPixels reduces larger photos before adjusting them
  * @param {() => HTMLCanvasElement | OffscreenCanvas} makeCanvas
  * @returns {Promise<{ blob?: Blob, crc?: number, bitmap?: ImageBitmap, width: number, height: number, resized: boolean }>}
  */
 export async function processImage(file, params, options, makeCanvas) {
   const result =
-    (await attempt(file, params, options, makeCanvas, Infinity)) ??
+    (await attempt(file, params, options, makeCanvas, options.maxPixels ?? Infinity)) ??
     (await attempt(file, params, options, makeCanvas, SAFE_CANVAS_AREA));
   if (!result) throw new Error('not enough graphics memory for this photo');
   if (!result.blob) return result;

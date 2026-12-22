@@ -9,7 +9,7 @@ const TILE_PAD = 16;
 
 let ort = null;
 let session = null;
-let loaded = null; // { version, variant, backend, file, tile, modelScale, threads }
+let loaded = null; // { version, variant, backend, file, tile, modelScale, threads, lowMemory }
 let cancelledJob = null;
 
 self.onmessage = async ({ data }) => {
@@ -19,7 +19,7 @@ self.onmessage = async ({ data }) => {
   }
   try {
     if (data.type === 'load') {
-      const info = await loadModel(data.version, data.variant);
+      const info = await loadModel(data.version, data.variant, data.lowMemory);
       self.postMessage({ type: 'loaded', id: data.id, ...info });
     } else if (data.type === 'enhance') {
       const result = await enhance(data);
@@ -68,40 +68,45 @@ async function fetchVerified(file) {
 }
 
 /** variant names an entry in version.variants; versions without it use their main model. */
-async function loadModel(version, variant) {
+async function loadModel(version, variant, lowMemory) {
   if (loaded?.version === version.id && loaded.variant === variant) return loaded;
   const { backend, f16 } = await pickBackend();
   await loadRuntime(backend);
   // fp16 needs the shader-f16 GPU feature; the fp32 file works everywhere.
   const files = version.variants?.[variant] ?? version.files;
   const file = backend === 'webgpu' && f16 ? files.webgpu : files.wasm;
-  const bytes = await fetchVerified(file);
-
   await session?.release();
   session = null;
   loaded = null;
-  session = await ort.InferenceSession.create(bytes, {
-    executionProviders: backend === 'webgpu' ? ['webgpu'] : ['wasm'],
-    graphOptimizationLevel: 'all',
-  });
   const info = {
+    lowMemory,
+    source: file,
     version: version.id,
     variant,
     backend,
     file: file.path,
     // Measured on an Intel Gen12 iGPU: 512 px tiles were only 8% faster per pixel and waste more at edges.
-    tile: backend === 'webgpu' ? 256 : 192,
+    // Phones get 128: slower, but the model's working memory shrinks with the tile.
+    tile: lowMemory ? 128 : backend === 'webgpu' ? 256 : 192,
     modelScale: version.scale,
     threads: backend === 'wasm' ? ort.env.wasm.numThreads : 0,
   };
+  await openSession(info);
+  loaded = info;
+  return loaded;
+}
+
+async function openSession({ source, backend, tile }) {
+  session = await ort.InferenceSession.create(await fetchVerified(source), {
+    executionProviders: backend === 'webgpu' ? ['webgpu'] : ['wasm'],
+    graphOptimizationLevel: 'all',
+  });
   // The first WebGPU run compiles the shaders; doing it here keeps time estimates honest.
   if (backend === 'webgpu') {
-    const S = info.tile + 2 * TILE_PAD;
+    const S = tile + 2 * TILE_PAD;
     const results = await session.run({ [session.inputNames[0]]: new ort.Tensor('float32', new Float32Array(3 * S * S), [1, 3, S, S]) });
     results[session.outputNames[0]].dispose?.();
   }
-  loaded = info;
-  return loaded;
 }
 
 class CancelError extends Error {
@@ -116,20 +121,21 @@ class CancelError extends Error {
  * sharpenAmount: unsharp mask applied to the AI result at output size.
  */
 async function enhance({ id, bitmap, scale, strength, sharpenAmount, maxOutputPixels, options }) {
-  if (!session) throw new Error('model not loaded');
+  if (!loaded) throw new Error('model not loaded');
+  if (!session) await openSession(loaded);
   const { tile, modelScale } = loaded;
   const size = inputSize(bitmap.width, bitmap.height, scale, maxOutputPixels);
   const W = size.width;
   const H = size.height;
 
-  // Read the source pixels once.
-  const src = new OffscreenCanvas(W, H);
+  // Read pixels tile by tile: a full copy of a 12 MP photo is 48 MB, and it was held twice.
+  if (size.resized) {
+    const smaller = await createImageBitmap(bitmap, { resizeWidth: W, resizeHeight: H, resizeQuality: 'high' });
+    bitmap.close();
+    bitmap = smaller;
+  }
+  const src = new OffscreenCanvas(tile + 2 * TILE_PAD, tile + 2 * TILE_PAD);
   const srcCtx = src.getContext('2d', { willReadFrequently: true });
-  srcCtx.imageSmoothingQuality = 'high';
-  srcCtx.drawImage(bitmap, 0, 0, W, H);
-  const pixels = srcCtx.getImageData(0, 0, W, H).data;
-  src.width = 1;
-  src.height = 1;
 
   const out = new OffscreenCanvas(W * scale, H * scale);
   const outCtx = out.getContext('2d');
@@ -155,11 +161,16 @@ async function enhance({ id, bitmap, scale, strength, sharpenAmount, maxOutputPi
         const h = Math.min(tile, H - y0);
 
         // Every tile has the same padded shape; outside the image it mirrors, as repeating the edge turns noise into streaks.
+        const left = Math.max(0, x0 - TILE_PAD);
+        const top = Math.max(0, y0 - TILE_PAD);
+        const cw = Math.min(W, x0 + tile + TILE_PAD) - left;
+        const ch = Math.min(H, y0 + tile + TILE_PAD) - top;
+        srcCtx.drawImage(bitmap, left, top, cw, ch, 0, 0, cw, ch);
+        const pixels = srcCtx.getImageData(0, 0, cw, ch).data;
         for (let y = 0; y < S; y++) {
-          const sy = mirror(y0 - TILE_PAD + y, H);
+          const sy = mirror(y0 - TILE_PAD + y, H) - top;
           for (let x = 0; x < S; x++) {
-            const sx = mirror(x0 - TILE_PAD + x, W);
-            const p = (sy * W + sx) * 4;
+            const p = (sy * cw + mirror(x0 - TILE_PAD + x, W) - left) * 4;
             const i = y * S + x;
             input[i] = pixels[p] / 255;
             input[plane + i] = pixels[p + 1] / 255;
@@ -207,6 +218,12 @@ async function enhance({ id, bitmap, scale, strength, sharpenAmount, maxOutputPi
     if (strength < 1) {
       outCtx.globalAlpha = 1 - strength;
       outCtx.drawImage(bitmap, 0, 0, out.width, out.height);
+    }
+    // Encoding is the memory peak, and Safari reloaded the page here: drop everything no longer needed first.
+    bitmap.close();
+    if (loaded.lowMemory) {
+      await session.release();
+      session = null;
     }
     const blob = await out.convertToBlob({ type: options.type, quality: options.quality });
     const crc = crc32(new Uint8Array(await blob.arrayBuffer()));
