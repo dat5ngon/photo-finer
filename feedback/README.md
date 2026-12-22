@@ -15,7 +15,7 @@ Needs a Cloudflare account and Wrangler (`npm install -g wrangler --registry htt
 ```powershell
 cd feedback
 wrangler login
-wrangler d1 create photo-enhancer-feedback
+wrangler d1 create photo-finer-feedback
 ```
 
 1. Put the printed `database_id` into `wrangler.toml`.
@@ -23,13 +23,13 @@ wrangler d1 create photo-enhancer-feedback
 3. Create the table and deploy:
 
 ```powershell
-wrangler d1 execute photo-enhancer-feedback --remote --file schema.sql
+wrangler d1 execute photo-finer-feedback --remote --file schema.sql
 wrangler deploy
 ```
 
 4. Turn ratings on in the site:
-   - `site/config.json`: set `feedbackUrl` to `https://photo-enhancer-feedback.<your-subdomain>.workers.dev/ratings`.
-   - `site/index.html`: add the Worker origin to the CSP `connect-src`, for example `connect-src 'self' https://photo-enhancer-feedback.<your-subdomain>.workers.dev`.
+   - `site/config.json`: set `feedbackUrl` to `https://photo-finer-feedback.<your-subdomain>.workers.dev/ratings`.
+   - `site/index.html`: add the Worker origin to the CSP `connect-src`, for example `connect-src 'self' https://photo-finer-feedback.<your-subdomain>.workers.dev`.
 
 With `feedbackUrl` empty (the default), the app shows no rating buttons and sends nothing.
 

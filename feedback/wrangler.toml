@@ -1,4 +1,4 @@
-name = "photo-enhancer-feedback"
+name = "photo-finer-feedback"
 main = "src/worker.js"
 compatibility_date = "2026-12-01"
 
@@ -8,7 +8,7 @@ ALLOWED_ORIGINS = "https://dat5ngon.github.io"
 
 [[d1_databases]]
 binding = "DB"
-database_name = "photo-enhancer-feedback"
+database_name = "photo-finer-feedback"
 database_id = "REPLACE_WITH_ID_FROM_wrangler_d1_create"
 
 # Optional: per-IP rate limit (the IP is used for counting only and is never stored).

@@ -1,4 +1,4 @@
-# Photo enhancer
+# Photo Finer
 
 Browser-only photo enhancer. Photos never leave the device. Plan: `ideas/Client-side photo enhancer plan.md`.
 

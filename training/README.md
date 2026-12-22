@@ -19,7 +19,7 @@ Never published: GitHub Pages deploys only `site/`. Training photos never go int
 ## Data layout
 
 ```text
-photo-enhancer-data/            private Google Drive folder or private Hugging Face dataset
+photo-finer-data/            private Google Drive folder or private Hugging Face dataset
   pairs/inputs/IMG_0001.jpg     original photo
   pairs/targets/IMG_0001.jpg    ideal edit, same name and size
   clean/...                     clean photos for synthetic pairs (optional)

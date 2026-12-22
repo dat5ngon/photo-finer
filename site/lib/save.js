@@ -3,7 +3,7 @@ import { ZipBuilder } from './zip.js';
 export const canPickFolder = typeof globalThis.showDirectoryPicker === 'function';
 
 const EXTENSIONS = { 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/png': 'png' };
-const DB_NAME = 'photo-enhancer';
+const DB_NAME = 'photo-finer';
 const STORE = 'kv';
 const FOLDER_KEY = 'outputDir';
 
