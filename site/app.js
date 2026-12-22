@@ -3,7 +3,7 @@ import { decode, fitWithin } from './lib/process.js';
 import { dropThumbnails, lazyThumbnail } from './lib/thumbs.js';
 import { inputSize, tileCount } from './lib/tile.js';
 import { visibleArea } from './lib/view.js';
-import { describeStop, dropJob, endRecord, enhanceInSections, finishPhoto, loadJob, noteProgress, saveJob, startRecord } from './lib/resume.js';
+import { describeStop, diedWithThreads, dropJob, endRecord, enhanceInSections, finishPhoto, loadJob, noteProgress, saveJob, startRecord } from './lib/resume.js';
 import { createRunner } from './lib/runner.js';
 import { isIOS, isMobile } from './lib/device.js';
 import { initFeedback, sendRating } from './lib/feedback.js';
@@ -619,6 +619,7 @@ async function offerResume() {
   const job = await loadJob();
   if (!job || state.running || state.items.length) return;
   const stop = describeStop();
+  if (diedWithThreads()) state.ai.maxThreads = 1;
   setJob(job);
   setStatus(`The last AI run ${stop || 'was cut off'}. The finished part is still here.`);
 }
@@ -753,7 +754,7 @@ async function processAll({ resume = false } = {}) {
         await saveJob(settings, items.map((item) => item.file)).catch(() => dropJob());
       }
     }
-    if (inSections) startRecord(backendLabel(aiInfo));
+    if (inSections) startRecord(backendLabel(aiInfo), aiInfo.threads);
     const startedAt = performance.now();
     setStatus(`Processing ${plural(items.length, 'photo')} with ${where}...`);
 
@@ -939,7 +940,8 @@ function updateAiUi() {
   }
   const { info } = state.ai;
   if (info) notes.push(`Runs on ${backendLabel(info)}.`);
-  if (info?.backend === 'wasm') notes.push(`Without WebGPU it is slower${info.threads > 1 ? '' : ', and single-threaded until the next page load'}.`);
+  if (isIOS) notes.push('iPhone and iPad use the CPU, which is slower, because the GPU makes Safari run out of memory.');
+  else if (info?.backend === 'wasm') notes.push(`Without WebGPU it is slower${info.threads > 1 ? '' : ', and single-threaded until the next page load'}.`);
   els.aiNote.textContent = notes.join(' ');
 }
 
@@ -1241,7 +1243,23 @@ initFeedback().then((on) => {
   state.feedbackOn = on;
   els.feedbackNote.hidden = !on;
 });
+/**
+ * AI on iPhone and iPad is several times faster with threads, which need headers that the Service Worker
+ * adds from the second load on. So the first visit refreshes once, unless there are photos already.
+ */
+async function refreshForThreads() {
+  if (!isIOS || self.crossOriginIsolated || sessionStorage.getItem('refreshed')) return;
+  await navigator.serviceWorker.ready;
+  if (!navigator.serviceWorker.controller) {
+    await new Promise((resolve) => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }));
+  }
+  if (state.items.length || state.running) return;
+  sessionStorage.setItem('refreshed', '1');
+  window.location.reload();
+}
+
 if ('serviceWorker' in navigator) {
+  refreshForThreads();
   navigator.serviceWorker.register('sw.js').catch((e) => setStatus(`Offline support is off: ${errorText(e)}`, true));
 }
 restoreResults(ZIP_NAME).then((files) => {

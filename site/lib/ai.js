@@ -1,5 +1,5 @@
 // Main-thread side of AI Enhance: model manifest, version choice and the single AI worker.
-import { isMobile } from './device.js';
+import { isIOS, isMobile } from './device.js';
 
 const MANIFEST_URL = new URL('../models/manifest.json', import.meta.url);
 const VERSION_KEY = 'modelVersion';
@@ -56,7 +56,7 @@ export function saveVersionChoice(id, manifest) {
 export function prefetchNewVersion(manifest) {
   const current = manifest.versions.find((v) => v.id === manifest.current);
   if (!current || !localStorage.getItem(USED_KEY) || localStorage.getItem(SEEN_KEY) === current.id) return;
-  const file = navigator.gpu ? current.files.webgpu : current.files.wasm;
+  const file = navigator.gpu && !isIOS ? current.files.webgpu : current.files.wasm;
   const run = () =>
     fetch(new URL(file.path, MANIFEST_URL))
       .then((r) => r.ok && r.arrayBuffer())
@@ -70,6 +70,8 @@ export class AiEnhancer {
   #nextId = 1;
   #pending = new Map();
   info = null;
+  /** Set to 1 after a run with more threads failed or was cut off. */
+  maxThreads = 4;
 
   #ensureWorker() {
     if (this.#worker) return this.#worker;
@@ -123,7 +125,18 @@ export class AiEnhancer {
   async load(version, variant) {
     if (this.info?.version === version.id && this.info.variant === variant) return this.info;
     this.info = null;
-    this.info = await this.#call({ type: 'load', version, variant, lowMemory: isMobile });
+    // Not the GPU on iPhone and iPad: its engine file (Asyncify) makes Safari 26 run out of memory while
+    // optimizing it, and the page reloads. See https://bugs.webkit.org/show_bug.cgi?id=304810
+    const load = () => this.#call({ type: 'load', version, variant, limits: { lowMemory: isMobile, cpuOnly: isIOS, maxThreads: this.maxThreads } });
+    try {
+      this.info = await load();
+    } catch (e) {
+      if (!isIOS || this.maxThreads === 1) throw e;
+      // Threads need a large shared memory block, which the phone may refuse.
+      this.maxThreads = 1;
+      this.release();
+      this.info = await load();
+    }
     localStorage.setItem(USED_KEY, '1');
     return this.info;
   }

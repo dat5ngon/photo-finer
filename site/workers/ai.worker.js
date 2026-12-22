@@ -19,7 +19,7 @@ self.onmessage = async ({ data }) => {
   }
   try {
     if (data.type === 'load') {
-      const info = await loadModel(data.version, data.variant, data.lowMemory);
+      const info = await loadModel(data.version, data.variant, data.limits);
       self.postMessage({ type: 'loaded', id: data.id, ...info });
     } else if (data.type === 'enhance') {
       const result = await enhance(data);
@@ -34,8 +34,8 @@ self.onmessage = async ({ data }) => {
   }
 };
 
-async function pickBackend() {
-  if (!self.navigator.gpu) return { backend: 'wasm', f16: false };
+async function pickBackend(cpuOnly) {
+  if (cpuOnly || !self.navigator.gpu) return { backend: 'wasm', f16: false };
   try {
     const adapter = await self.navigator.gpu.requestAdapter();
     if (adapter) return { backend: 'webgpu', f16: adapter.features.has('shader-f16') };
@@ -45,14 +45,14 @@ async function pickBackend() {
   return { backend: 'wasm', f16: false };
 }
 
-async function loadRuntime(backend) {
+async function loadRuntime(backend, maxThreads) {
   if (ort) return;
   const entry = backend === 'webgpu' ? 'ort.webgpu.min.mjs' : 'ort.wasm.min.mjs';
   ort = await import(new URL(entry, ORT_DIR).href);
   ort.env.wasm.wasmPaths = ORT_DIR.href;
   // Threads need cross-origin isolation, which the Service Worker turns on from the second visit. On the GPU
   // they gain nothing, and each worker restart left their memory behind (2.5 GB after three restarts).
-  ort.env.wasm.numThreads = backend === 'wasm' && self.crossOriginIsolated ? Math.min(4, self.navigator.hardwareConcurrency || 1) : 1;
+  ort.env.wasm.numThreads = backend === 'wasm' && self.crossOriginIsolated ? Math.min(maxThreads, self.navigator.hardwareConcurrency || 1) : 1;
 }
 
 /** Fetches a model file (served from the Service Worker cache after the first time) and checks its hash. */
@@ -70,11 +70,14 @@ async function fetchVerified(file) {
   return bytes;
 }
 
-/** variant names an entry in version.variants; versions without it use their main model. */
-async function loadModel(version, variant, lowMemory) {
+/**
+ * variant names an entry in version.variants; versions without it use their main model.
+ * limits: { lowMemory, cpuOnly, maxThreads }, see AiEnhancer.load.
+ */
+async function loadModel(version, variant, { lowMemory, cpuOnly, maxThreads }) {
   if (loaded?.version === version.id && loaded.variant === variant) return loaded;
-  const { backend, f16 } = await pickBackend();
-  await loadRuntime(backend);
+  const { backend, f16 } = await pickBackend(cpuOnly);
+  await loadRuntime(backend, maxThreads);
   // fp16 needs the shader-f16 GPU feature; the fp32 file works everywhere.
   const files = version.variants?.[variant] ?? version.files;
   const file = backend === 'webgpu' && f16 ? files.webgpu : files.wasm;

@@ -61,8 +61,8 @@ function writeRecord() {
   }
 }
 
-export function startRecord(engine) {
-  record = { engine, started: Date.now(), hidden: document.hidden };
+export function startRecord(engine, threads) {
+  record = { engine, threads, started: Date.now(), hidden: document.hidden };
   writeRecord();
 }
 
@@ -88,6 +88,16 @@ window.addEventListener('pagehide', () => {
   record.left = true;
   writeRecord();
 });
+
+/** True when the page died in view during a run with several threads. */
+export function diedWithThreads() {
+  try {
+    const last = JSON.parse(localStorage.getItem(RECORD_KEY));
+    return last?.threads > 1 && !last.left && !last.hidden;
+  } catch {
+    return false;
+  }
+}
 
 /** "stopped at 51% of IMG_1.jpg, 4 min in, on the GPU, with Safari in the background", or '' when unknown. */
 export function describeStop() {
@@ -166,8 +176,8 @@ export async function enhanceInSections(ai, bitmap, settings, index, { onProgres
     source.close();
   }
   // A fresh worker without the model: joining needs memory for the whole photo.
-  ai.release();
+  if (backend === 'webgpu') ai.release();
   const joined = await ai.join({ prefix: paddedKey(SECTION_PREFIX, index), width: width * scale, height: height * scale, options });
-  ai.release();
+  if (backend === 'webgpu') ai.release();
   return { ...joined, resized: size.resized };
 }
