@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>Photo enhancer</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Photo enhancer</h1>
+    <p class="tagline">Runs in your browser. Photos never leave this device.</p>
+    <label class="button primary">
+      Open photo
+      <input id="file-input" type="file" accept="image/*" hidden>
+    </label>
+  </header>
+
+  <main>
+    <section id="stage" class="stage" aria-label="Photo preview">
+      <div id="drop-hint" class="drop-hint">
+        <p>Drop a photo here or use <strong>Open photo</strong>.</p>
+      </div>
+      <canvas id="preview" hidden></canvas>
+    </section>
+
+    <aside class="panel" aria-label="Adjustments">
+      <form id="controls" class="controls" autocomplete="off">
+        <div class="control">
+          <label for="exposure">Exposure <output for="exposure"></output></label>
+          <input id="exposure" name="exposure" type="range" min="-2" max="2" step="0.05" value="0">
+        </div>
+        <div class="control">
+          <label for="contrast">Contrast <output for="contrast"></output></label>
+          <input id="contrast" name="contrast" type="range" min="-1" max="1" step="0.01" value="0">
+        </div>
+        <div class="control">
+          <label for="saturation">Saturation <output for="saturation"></output></label>
+          <input id="saturation" name="saturation" type="range" min="-1" max="1" step="0.01" value="0">
+        </div>
+        <div class="control">
+          <label for="sharpen">Sharpen <output for="sharpen"></output></label>
+          <input id="sharpen" name="sharpen" type="range" min="0" max="2" step="0.01" value="0">
+        </div>
+        <div class="control">
+          <label for="denoise">Denoise <output for="denoise"></output></label>
+          <input id="denoise" name="denoise" type="range" min="0" max="1" step="0.01" value="0">
+        </div>
+        <p class="hint">Double-click a slider to reset it.</p>
+
+        <div class="row">
+          <button id="compare" type="button" class="button" disabled>Hold to compare</button>
+          <button id="reset" type="button" class="button" disabled>Reset all</button>
+        </div>
+
+        <fieldset class="export">
+          <legend>Export</legend>
+          <div class="row">
+            <label for="format">Format</label>
+            <select id="format">
+              <option value="image/jpeg">JPEG</option>
+              <option value="image/webp">WebP</option>
+            </select>
+          </div>
+          <div class="control">
+            <label for="quality">Quality <output for="quality"></output></label>
+            <input id="quality" type="range" min="0.5" max="1" step="0.01" value="0.92">
+          </div>
+          <button id="download" type="button" class="button primary" disabled>Download</button>
+        </fieldset>
+      </form>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+    </aside>
+  </main>
+</body>
+</html>

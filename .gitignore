@@ -1,0 +1,8 @@
+# Training photos live in private storage, never in Git
+data/
+training/**/*.pth
+training/**/checkpoints/
+*.ipynb_checkpoints
+__pycache__/
+.DS_Store
+Thumbs.db

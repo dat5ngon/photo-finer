@@ -1,0 +1,126 @@
+import vertexSource from '../shaders/fullscreen.vert.js';
+import fragmentSource from '../shaders/adjust.frag.js';
+
+export const DEFAULT_PARAMS = Object.freeze({
+  exposure: 0,
+  contrast: 0,
+  saturation: 0,
+  sharpen: 0,
+  denoise: 0,
+});
+
+const UNIFORMS = ['u_image', 'u_texel', 'u_exposure', 'u_contrast', 'u_saturation', 'u_sharpen', 'u_denoise', 'u_bypass'];
+
+/** WebGL2 adjustment pipeline that draws one image into one canvas. */
+export class Renderer {
+  /**
+   * @param {HTMLCanvasElement | OffscreenCanvas} canvas
+   * @param {{ preserveDrawingBuffer?: boolean }} [options] set preserveDrawingBuffer when the canvas is read back with toBlob
+   */
+  constructor(canvas, options = {}) {
+    this.canvas = canvas;
+    this.options = options;
+    this.source = null;
+    this.#init();
+  }
+
+  get maxTextureSize() {
+    return this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE);
+  }
+
+  /** Re-creates GL objects after a lost context is restored, then re-uploads the last image. */
+  restore() {
+    this.#init();
+    if (this.source) this.setImage(this.source);
+  }
+
+  /** @param {ImageBitmap | HTMLCanvasElement} source kept for context restore; the caller owns it */
+  setImage(source) {
+    const { gl } = this;
+    this.source = source;
+    this.canvas.width = source.width;
+    this.canvas.height = source.height;
+    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    gl.viewport(0, 0, source.width, source.height);
+  }
+
+  /** @param {typeof DEFAULT_PARAMS} params @param {boolean} [bypass] draw the untouched image */
+  render(params, bypass = false) {
+    const { gl, loc, source } = this;
+    if (!source || gl.isContextLost()) return;
+    gl.useProgram(this.program);
+    gl.bindVertexArray(this.vao);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    gl.uniform1i(loc.u_image, 0);
+    gl.uniform2f(loc.u_texel, 1 / source.width, 1 / source.height);
+    gl.uniform1f(loc.u_exposure, params.exposure);
+    gl.uniform1f(loc.u_contrast, params.contrast);
+    gl.uniform1f(loc.u_saturation, params.saturation);
+    gl.uniform1f(loc.u_sharpen, params.sharpen);
+    gl.uniform1f(loc.u_denoise, params.denoise);
+    gl.uniform1i(loc.u_bypass, bypass ? 1 : 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  /** Frees GPU memory; the canvas can be dropped afterwards. */
+  dispose() {
+    const { gl } = this;
+    gl.deleteTexture(this.texture);
+    gl.deleteProgram(this.program);
+    gl.deleteVertexArray(this.vao);
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    this.source = null;
+  }
+
+  #init() {
+    const gl = this.canvas.getContext('webgl2', {
+      alpha: false,
+      antialias: false,
+      premultipliedAlpha: false,
+      preserveDrawingBuffer: Boolean(this.options.preserveDrawingBuffer),
+    });
+    if (!gl) throw new Error('WebGL2 is not available in this browser.');
+    this.gl = gl;
+
+    this.program = linkProgram(gl, vertexSource, fragmentSource);
+    this.loc = Object.fromEntries(UNIFORMS.map((name) => [name, gl.getUniformLocation(this.program, name)]));
+    this.vao = gl.createVertexArray();
+
+    this.texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  }
+}
+
+function compileShader(gl, type, source) {
+  const shader = gl.createShader(type);
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS) && !gl.isContextLost()) {
+    const log = gl.getShaderInfoLog(shader);
+    gl.deleteShader(shader);
+    throw new Error(`Shader compile failed: ${log}`);
+  }
+  return shader;
+}
+
+function linkProgram(gl, vs, fs) {
+  const program = gl.createProgram();
+  const vertex = compileShader(gl, gl.VERTEX_SHADER, vs);
+  const fragment = compileShader(gl, gl.FRAGMENT_SHADER, fs);
+  gl.attachShader(program, vertex);
+  gl.attachShader(program, fragment);
+  gl.linkProgram(program);
+  gl.deleteShader(vertex);
+  gl.deleteShader(fragment);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) {
+    throw new Error(`Program link failed: ${gl.getProgramInfoLog(program)}`);
+  }
+  return program;
+}
