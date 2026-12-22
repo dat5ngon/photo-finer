@@ -1,10 +1,13 @@
 import { Renderer, DEFAULT_PARAMS } from './gl/renderer.js';
 import { fitWithin } from './lib/process.js';
+import { inputSize, tileCount } from './lib/tile.js';
 import { createRunner } from './lib/runner.js';
 import { initFeedback, sendRating } from './lib/feedback.js';
 import {
+  AI_MODES,
   AiEnhancer,
   chosenVersion,
+  hasVariant,
   isMobile,
   loadManifest,
   MAX_OUTPUT_PIXELS,
@@ -26,6 +29,7 @@ import {
 const MAX_FILE_BYTES = 200 * 1024 * 1024;
 const MAX_FILES = 500;
 const MAX_PREVIEW_EDGE = 2048;
+const TRY_SIZE = 256;
 const STATUS_LABELS = {
   queued: 'Queued',
   working: 'Working',
@@ -52,10 +56,21 @@ const els = {
   format: $('format'),
   quality: $('quality'),
   aiOn: $('ai-on'),
+  aiMode: $('ai-mode'),
+  aiLevel: $('ai-level'),
+  aiLevelRow: $('ai-level-row'),
   aiScale: $('ai-scale'),
+  aiScaleRow: $('ai-scale-row'),
+  aiStrength: $('ai-strength'),
+  aiTry: $('ai-try'),
   aiVersion: $('ai-version'),
   aiNote: $('ai-note'),
   feedbackNote: $('feedback-note'),
+  tryDialog: $('try-dialog'),
+  tryTitle: $('try-title'),
+  tryBefore: $('try-before'),
+  tryAfter: $('try-after'),
+  tryNote: $('try-note'),
   saveMode: $('save-mode'),
   folderRow: $('folder-row'),
   folderName: $('folder-name'),
@@ -78,6 +93,8 @@ const state = {
   bypass: false,
   frame: 0,
   running: false,
+  trying: false,
+  tryPoint: { x: 0.5, y: 0.5 },
   cancelRequested: false,
   runner: null,
   outputDir: null,
@@ -113,6 +130,7 @@ function updateOutputs() {
     const out = els.controls.querySelector(`output[for="${slider.id}"]`);
     out.textContent = slider.id === 'exposure' ? `${value > 0 ? '+' : ''}${value.toFixed(2)} EV` : value.toFixed(2);
   }
+  els.controls.querySelector('output[for="ai-strength"]').textContent = `${els.aiStrength.value}%`;
   els.controls.querySelector('output[for="quality"]').textContent = `${Math.round(Number(els.quality.value) * 100)}%`;
 }
 
@@ -146,14 +164,16 @@ function updateQueueUi() {
   const n = state.items.length;
   els.count.textContent = String(n);
   els.process.textContent = n ? `Process ${plural(n, 'photo')}` : 'Process photos';
-  els.process.disabled = state.running || n === 0;
-  els.clear.disabled = state.running || n === 0;
-  els.fileInput.disabled = state.running;
-  els.folderInput.disabled = state.running;
+  const busy = state.running || state.trying;
+  els.process.disabled = busy || n === 0;
+  els.clear.disabled = busy || n === 0;
+  els.fileInput.disabled = busy;
+  els.folderInput.disabled = busy;
+  updateAiUi();
 }
 
 function addFiles(fileList) {
-  if (state.running) return;
+  if (state.running || state.trying) return;
   const known = new Set(state.items.map((item) => fileKey(item.file)));
   let added = 0;
   let notImages = 0;
@@ -208,7 +228,7 @@ function addFiles(fileList) {
 }
 
 function clearItems() {
-  if (state.running) return;
+  if (state.running || state.trying) return;
   state.items = [];
   state.selected = null;
   state.previewToken++;
@@ -228,6 +248,7 @@ function clearItems() {
 function selectItem(item, { quiet = false } = {}) {
   if (state.selected) state.selected.button.removeAttribute('aria-current');
   state.selected = item;
+  state.tryPoint = { x: 0.5, y: 0.5 };
   item.button.setAttribute('aria-current', 'true');
   showPreview(item.file, quiet);
 }
@@ -317,13 +338,11 @@ function setRunning(running) {
   els.chooseFolder.disabled = running;
   els.format.disabled = running;
   els.quality.disabled = running;
-  els.aiOn.disabled = running || !state.manifest;
-  updateAiUi();
   updateQueueUi();
 }
 
 async function processAll() {
-  if (state.running || !state.items.length) return;
+  if (state.running || state.trying || !state.items.length) return;
   let target;
   try {
     target = await openTarget();
@@ -337,7 +356,7 @@ async function processAll() {
   const params = { ...state.params };
   const options = { type: els.format.value, quality: Number(els.quality.value) };
   const useAi = els.aiOn.checked && Boolean(state.manifest);
-  const aiScale = Number(els.aiScale.value);
+  const ai = useAi ? aiSettings() : null;
   const notes = new Set();
   let done = 0;
   let saved = 0;
@@ -362,11 +381,8 @@ async function processAll() {
     let where = runner.kind === 'workers' ? plural(runner.size, 'worker') : 'the main thread';
     let aiInfo = null;
     if (useAi) {
-      const version = versionById(els.aiVersion.value);
-      setStatus(`Loading AI model ${version.id}...`);
-      aiInfo = await state.ai.load(version);
-      where += ` and AI model ${aiInfo.version} on ${backendLabel(aiInfo)}`;
-      showAiInfo(aiInfo);
+      aiInfo = await loadAi(ai);
+      where += ` and ${ai.label} on ${backendLabel(aiInfo)}`;
     }
     const startedAt = performance.now();
     setStatus(`Processing ${plural(items.length, 'photo')} with ${where}...`);
@@ -382,11 +398,11 @@ async function processAll() {
             () => setItemStatus(item, 'working'),
           );
           setItemStatus(item, 'enhancing');
-          result = await state.ai.enhance(adjusted.bitmap, { scale: aiScale, options }, (p) => {
+          result = await state.ai.enhance(adjusted.bitmap, { ...ai, options }, (p) => {
             setItemStatus(item, 'enhancing', `${Math.round((p.done / p.total) * 100)}%`);
             setStatus(`${progressText()}; AI on ${item.file.name}: ${Math.round((p.done / p.total) * 100)}%, about ${Math.ceil(p.etaMs / 1000)} s left`);
           });
-          if (result.resized) notes.add(`some photos were reduced before upscaling to keep results under ${MAX_OUTPUT_PIXELS / 1e6} MP`);
+          if (result.resized) notes.add(`some photos were reduced before AI to keep results under ${MAX_OUTPUT_PIXELS / 1e6} MP`);
           if (adjusted.resized) notes.add("some photos were downscaled to fit this device's limits");
         } else {
           result = await runner.run({ file: item.file, params, options }, () => setItemStatus(item, 'working'));
@@ -396,7 +412,7 @@ async function processAll() {
         const name = await target.save(outputName(item.file.name, result.blob.type), result.blob, result.crc);
         setItemStatus(item, 'saved', name);
         saved++;
-        if (aiInfo && state.feedbackOn) addRating(item, { modelVersion: aiInfo.version, backend: aiInfo.backend, scale: aiScale });
+        if (aiInfo && state.feedbackOn) addRating(item, { modelVersion: aiInfo.version, backend: aiInfo.backend, mode: ai.mode, scale: ai.scale });
         if (result.blob.type !== options.type) {
           notes.add(`this browser cannot encode ${extensionFor(options.type).toUpperCase()}, so it saved ${extensionFor(result.blob.type).toUpperCase()}`);
         }
@@ -481,21 +497,107 @@ function backendLabel(info) {
   return info.threads > 1 ? `the CPU (WASM, ${info.threads} threads)` : 'the CPU (WASM, 1 thread)';
 }
 
-function showAiInfo(info) {
-  const slow = info.backend === 'wasm' ? ` Without WebGPU it is slower${info.threads > 1 ? '' : ', and single-threaded until the next page load'}; the status shows the time left.` : '';
-  els.aiNote.textContent = `Model ${info.version} runs on ${backendLabel(info)}.${slow}`;
+/** The chosen mode with its model version, output scale and strength. */
+function aiSettings() {
+  const mode = els.aiMode.value === 'denoise' ? `denoise-${els.aiLevel.value}` : els.aiMode.value;
+  const preset = AI_MODES[mode];
+  return {
+    ...preset,
+    mode,
+    scale: preset.scale ?? Number(els.aiScale.value),
+    strength: Number(els.aiStrength.value) / 100,
+    version: versionById(els.aiVersion.value),
+  };
+}
+
+async function loadAi(ai) {
+  setStatus(`Loading AI model ${ai.version.id} for ${ai.label}...`);
+  const info = await state.ai.load(ai.version, ai.variant);
+  updateAiUi();
+  return info;
 }
 
 function updateAiUi() {
-  const on = els.aiOn.checked;
-  els.aiScale.disabled = !on || state.running;
-  els.aiVersion.disabled = !on || state.running || !state.manifest;
-  if (!on || state.ai.info) return;
-  const limitMp = MAX_OUTPUT_PIXELS / Number(els.aiScale.value) ** 2 / 1e6;
-  els.aiNote.textContent =
-    isMobile && limitMp < MOBILE_WARN_PIXELS / 1e6
-      ? `On this phone, photos above ${limitMp.toFixed(0)} MP are reduced before ${els.aiScale.value}x upscaling so results stay under ${MAX_OUTPUT_PIXELS / 1e6} MP.`
-      : 'Runs only when you process photos; the preview shows the sliders only.';
+  const on = els.aiOn.checked && Boolean(state.manifest);
+  const busy = state.running || state.trying;
+  els.aiOn.disabled = busy || !state.manifest;
+  for (const control of [els.aiMode, els.aiLevel, els.aiScale, els.aiStrength, els.aiVersion]) control.disabled = !on || busy;
+  els.aiLevelRow.hidden = els.aiMode.value !== 'denoise';
+  els.aiScaleRow.hidden = els.aiMode.value !== 'upscale';
+  els.aiTry.disabled = !on || busy || !state.selected;
+  els.stage.classList.toggle('can-try', !els.aiTry.disabled);
+  if (!on) return;
+
+  const lightOption = els.aiLevel.querySelector('option[value="light"]');
+  lightOption.disabled = !hasVariant(versionById(els.aiVersion.value), 'light');
+  if (lightOption.disabled) els.aiLevel.value = 'strong';
+
+  const ai = aiSettings();
+  const notes = ['The large preview shows the sliders only. Click a spot in it to try AI there.'];
+  const limitMp = MAX_OUTPUT_PIXELS / ai.scale ** 2 / 1e6;
+  if (isMobile && limitMp < MOBILE_WARN_PIXELS / 1e6) {
+    notes.push(`On this phone, photos above ${limitMp.toFixed(0)} MP are reduced first so results stay under ${MAX_OUTPUT_PIXELS / 1e6} MP.`);
+  }
+  const { info } = state.ai;
+  if (info) notes.push(`Runs on ${backendLabel(info)}.`);
+  if (info?.backend === 'wasm') notes.push(`Without WebGPU it is slower${info.threads > 1 ? '' : ', and single-threaded until the next page load'}.`);
+  els.aiNote.textContent = notes.join(' ');
+}
+
+function durationText(ms) {
+  const seconds = Math.max(1, Math.round(ms / 1000));
+  return seconds < 90 ? `${seconds} s` : `${Math.round(seconds / 60)} min`;
+}
+
+function drawTo(canvas, image, width, height) {
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(image, 0, 0, width, height);
+}
+
+/** Runs AI on a small area of the selected photo, at full resolution, and shows it next to the original. */
+async function tryAi() {
+  if (state.running || state.trying || !state.selected) return;
+  const { file } = state.selected;
+  const point = state.tryPoint;
+  const ai = aiSettings();
+  const params = { ...state.params };
+  state.trying = true;
+  updateQueueUi();
+  let before;
+  try {
+    const info = await loadAi(ai);
+    setStatus(`Trying ${ai.label} on ${file.name}...`);
+    state.runner ??= createRunner();
+    const runner = await state.runner;
+    const { bitmap, width, height } = await runner.run({ file, params, options: { output: 'bitmap' } });
+    const w = Math.min(TRY_SIZE, width);
+    const h = Math.min(TRY_SIZE, height);
+    const x = Math.round(Math.min(width - w, Math.max(0, point.x * width - w / 2)));
+    const y = Math.round(Math.min(height - h, Math.max(0, point.y * height - h / 2)));
+    before = await createImageBitmap(bitmap, x, y, w, h);
+    bitmap.close();
+    const result = await state.ai.enhance(await createImageBitmap(before), { ...ai, options: { type: 'image/png' } });
+    const after = await createImageBitmap(result.blob);
+
+    drawTo(els.tryBefore, before, after.width, after.height);
+    drawTo(els.tryAfter, after, after.width, after.height);
+    after.close();
+    const size = inputSize(width, height, ai.scale, MAX_OUTPUT_PIXELS);
+    const total = tileCount(size.width, size.height, info.tile) * result.tileMs;
+    els.tryTitle.textContent = `${ai.label} on ${file.name}`;
+    els.tryNote.textContent = `A ${w} x ${h} px area of the photo. The whole photo takes about ${durationText(total)} on this device.`;
+    setStatus(`${ai.label}: the whole of ${file.name} takes about ${durationText(total)}.`);
+    els.tryDialog.showModal();
+  } catch (e) {
+    setStatus(`AI preview failed: ${errorText(e)}`, true);
+  } finally {
+    before?.close();
+    state.trying = false;
+    updateQueueUi();
+  }
 }
 
 async function initAi() {
@@ -571,8 +673,14 @@ els.compare.addEventListener('keyup', () => setBypass(false));
 els.compare.addEventListener('blur', () => setBypass(false));
 
 els.saveMode.addEventListener('change', updateFolderUi);
-els.aiOn.addEventListener('change', updateAiUi);
-els.aiScale.addEventListener('change', updateAiUi);
+for (const control of [els.aiOn, els.aiMode, els.aiLevel, els.aiScale]) control.addEventListener('change', updateAiUi);
+els.aiTry.addEventListener('click', tryAi);
+els.preview.addEventListener('click', (event) => {
+  if (els.aiTry.disabled) return;
+  const box = els.preview.getBoundingClientRect();
+  state.tryPoint = { x: (event.clientX - box.left) / box.width, y: (event.clientY - box.top) / box.height };
+  tryAi();
+});
 els.aiVersion.addEventListener('change', () => {
   saveVersionChoice(els.aiVersion.value, state.manifest);
   state.ai.info = null;
@@ -625,7 +733,6 @@ if (isMobile) els.aiScale.value = '2';
 updateOutputs();
 updateFolderUi();
 updateQueueUi();
-updateAiUi();
 initAi();
 initFeedback().then((on) => {
   state.feedbackOn = on;

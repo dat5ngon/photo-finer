@@ -1,5 +1,6 @@
 // AI Enhance: runs the ONNX upscaler on one image at a time, in fixed-size padded tiles.
 import { crc32 } from '../lib/crc32.js';
+import { downscale, inputSize, mirror, sharpen } from '../lib/tile.js';
 
 const ORT_DIR = new URL('../vendor/onnxruntime-web-1.31.1/', import.meta.url);
 const MODELS_DIR = new URL('../models/', import.meta.url);
@@ -8,7 +9,7 @@ const TILE_PAD = 16;
 
 let ort = null;
 let session = null;
-let loaded = null; // { version, backend, file, tile, modelScale }
+let loaded = null; // { version, variant, backend, file, tile, modelScale, threads }
 let cancelledJob = null;
 
 self.onmessage = async ({ data }) => {
@@ -18,7 +19,7 @@ self.onmessage = async ({ data }) => {
   }
   try {
     if (data.type === 'load') {
-      const info = await loadModel(data.version);
+      const info = await loadModel(data.version, data.variant);
       self.postMessage({ type: 'loaded', id: data.id, ...info });
     } else if (data.type === 'enhance') {
       const result = await enhance(data);
@@ -66,22 +67,26 @@ async function fetchVerified(file) {
   return bytes;
 }
 
-async function loadModel(version) {
-  if (loaded?.version === version.id) return loaded;
+/** variant names an entry in version.variants; versions without it use their main model. */
+async function loadModel(version, variant) {
+  if (loaded?.version === version.id && loaded.variant === variant) return loaded;
   const { backend, f16 } = await pickBackend();
   await loadRuntime(backend);
   // fp16 needs the shader-f16 GPU feature; the fp32 file works everywhere.
-  const file = backend === 'webgpu' && f16 ? version.files.webgpu : version.files.wasm;
+  const files = version.variants?.[variant] ?? version.files;
+  const file = backend === 'webgpu' && f16 ? files.webgpu : files.wasm;
   const bytes = await fetchVerified(file);
 
   await session?.release();
   session = null;
+  loaded = null;
   session = await ort.InferenceSession.create(bytes, {
     executionProviders: backend === 'webgpu' ? ['webgpu'] : ['wasm'],
     graphOptimizationLevel: 'all',
   });
-  loaded = {
+  const info = {
     version: version.id,
+    variant,
     backend,
     file: file.path,
     // Measured on an Intel Gen12 iGPU: 512 px tiles were only 8% faster per pixel and waste more at edges.
@@ -89,6 +94,13 @@ async function loadModel(version) {
     modelScale: version.scale,
     threads: backend === 'wasm' ? ort.env.wasm.numThreads : 0,
   };
+  // The first WebGPU run compiles the shaders; doing it here keeps time estimates honest.
+  if (backend === 'webgpu') {
+    const S = info.tile + 2 * TILE_PAD;
+    const results = await session.run({ [session.inputNames[0]]: new ort.Tensor('float32', new Float32Array(3 * S * S), [1, 3, S, S]) });
+    results[session.outputNames[0]].dispose?.();
+  }
+  loaded = info;
   return loaded;
 }
 
@@ -99,15 +111,11 @@ class CancelError extends Error {
   }
 }
 
-/** Largest input size whose upscaled output stays within maxOutputPixels and the canvas edge limit. */
-function inputSize(width, height, scale, maxOutputPixels) {
-  const maxEdge = 16384 / scale;
-  let k = Math.min(1, maxEdge / width, maxEdge / height, Math.sqrt(maxOutputPixels / (width * height * scale * scale)));
-  k = Math.min(1, k);
-  return { width: Math.max(1, Math.floor(width * k)), height: Math.max(1, Math.floor(height * k)), resized: k < 1 };
-}
-
-async function enhance({ id, bitmap, scale, maxOutputPixels, options }) {
+/**
+ * scale: output size against the input (1, 2 or 4). strength: 0..1 mix of the AI result over the input.
+ * sharpenAmount: unsharp mask applied to the AI result at output size.
+ */
+async function enhance({ id, bitmap, scale, strength, sharpenAmount, maxOutputPixels, options }) {
   if (!session) throw new Error('model not loaded');
   const { tile, modelScale } = loaded;
   const size = inputSize(bitmap.width, bitmap.height, scale, maxOutputPixels);
@@ -125,14 +133,11 @@ async function enhance({ id, bitmap, scale, maxOutputPixels, options }) {
 
   const out = new OffscreenCanvas(W * scale, H * scale);
   const outCtx = out.getContext('2d');
-  outCtx.imageSmoothingEnabled = true;
   outCtx.imageSmoothingQuality = 'high';
 
   const S = tile + 2 * TILE_PAD;
   const plane = S * S;
   const input = new Float32Array(3 * plane);
-  const tileCanvas = new OffscreenCanvas(tile * modelScale, tile * modelScale);
-  const tileCtx = tileCanvas.getContext('2d');
 
   const cols = Math.ceil(W / tile);
   const rows = Math.ceil(H / tile);
@@ -149,11 +154,11 @@ async function enhance({ id, bitmap, scale, maxOutputPixels, options }) {
         const w = Math.min(tile, W - x0);
         const h = Math.min(tile, H - y0);
 
-        // Every tile has the same padded shape; pixels outside the image repeat the edge.
+        // Every tile has the same padded shape; outside the image it mirrors, as repeating the edge turns noise into streaks.
         for (let y = 0; y < S; y++) {
-          const sy = Math.min(H - 1, Math.max(0, y0 - TILE_PAD + y));
+          const sy = mirror(y0 - TILE_PAD + y, H);
           for (let x = 0; x < S; x++) {
-            const sx = Math.min(W - 1, Math.max(0, x0 - TILE_PAD + x));
+            const sx = mirror(x0 - TILE_PAD + x, W);
             const p = (sy * W + sx) * 4;
             const i = y * S + x;
             input[i] = pixels[p] / 255;
@@ -168,11 +173,14 @@ async function enhance({ id, bitmap, scale, maxOutputPixels, options }) {
         const data = await tensor.getData();
         tensor.dispose?.();
 
-        const OS = S * modelScale;
+        // Shrinking and sharpening run on the padded tile, so tile edges leave no seams.
+        const shrink = modelScale / scale;
+        const OS = S * scale;
+        const pixelsOut = sharpen(downscale(data, S * modelScale, shrink), OS, sharpenAmount);
         const oplane = OS * OS;
-        const ow = w * modelScale;
-        const oh = h * modelScale;
-        const off = TILE_PAD * modelScale;
+        const ow = w * scale;
+        const oh = h * scale;
+        const off = TILE_PAD * scale;
         const rgba = new ImageData(ow, oh);
         const dst = rgba.data;
         for (let y = 0; y < oh; y++) {
@@ -181,14 +189,13 @@ async function enhance({ id, bitmap, scale, maxOutputPixels, options }) {
             const i = row + x;
             const d = (y * ow + x) * 4;
             // Uint8ClampedArray clamps and rounds on assignment.
-            dst[d] = data[i] * 255;
-            dst[d + 1] = data[oplane + i] * 255;
-            dst[d + 2] = data[2 * oplane + i] * 255;
+            dst[d] = pixelsOut[i] * 255;
+            dst[d + 1] = pixelsOut[oplane + i] * 255;
+            dst[d + 2] = pixelsOut[2 * oplane + i] * 255;
             dst[d + 3] = 255;
           }
         }
-        tileCtx.putImageData(rgba, 0, 0);
-        outCtx.drawImage(tileCanvas, 0, 0, ow, oh, x0 * scale, y0 * scale, w * scale, h * scale);
+        outCtx.putImageData(rgba, x0 * scale, y0 * scale);
 
         done++;
         const elapsed = performance.now() - started;
@@ -196,9 +203,14 @@ async function enhance({ id, bitmap, scale, maxOutputPixels, options }) {
       }
     }
 
+    const tileMs = (performance.now() - started) / total;
+    if (strength < 1) {
+      outCtx.globalAlpha = 1 - strength;
+      outCtx.drawImage(bitmap, 0, 0, out.width, out.height);
+    }
     const blob = await out.convertToBlob({ type: options.type, quality: options.quality });
     const crc = crc32(new Uint8Array(await blob.arrayBuffer()));
-    return { blob, crc, width: out.width, height: out.height, resized: size.resized, ms: performance.now() - started };
+    return { blob, crc, width: out.width, height: out.height, resized: size.resized, tileMs };
   } finally {
     out.width = 1;
     out.height = 1;

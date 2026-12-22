@@ -4,7 +4,7 @@ Cloudflare Worker with a D1 database that collects ratings of AI results. Not de
 
 ## What is collected
 
-Per rating: `up` or `down`, model version, `webgpu` or `wasm`, `mobile` or `desktop`, 2x or 4x, and the UTC day it arrived. Nothing else: no photo, file name, image size, IP address, user agent or exact time. The optional rate limiter counts requests per IP in memory and never stores the IP.
+Per rating: `up` or `down`, model version, `webgpu` or `wasm`, `mobile` or `desktop`, the AI mode, the output scale (1, 2 or 4), and the UTC day it arrived. Nothing else: no photo, file name, image size, IP address, user agent or exact time. The optional rate limiter counts requests per IP in memory and never stores the IP.
 
 Photo uploads are not built. The plan allows them only after Legal and Compliance review, with an opt-in per photo, a privacy notice, a delete option and EXIF stripping in the browser.
 
@@ -37,8 +37,8 @@ With `feedbackUrl` empty (the default), the app shows no rating buttons and send
 
 | Method and path | Does |
 | --- | --- |
-| `POST /ratings` | Stores one rating. Allowed origins only; JSON with exactly the five fields; 512 bytes max. Returns 204. |
-| `GET /stats` | Totals per model version, backend and device: `up`, `down`, `total`. |
+| `POST /ratings` | Stores one rating. Allowed origins only; JSON with exactly the six fields; 512 bytes max. Returns 204. |
+| `GET /stats` | Totals per model version, mode, backend and device: `up`, `down`, `total`. |
 
 ## Test
 

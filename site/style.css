@@ -172,6 +172,16 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 [data-status="saved"] .state { color: #16a34a; }
 [data-status="failed"] .state { color: #dc2626; }
 
+.stage.can-try canvas { cursor: crosshair; }
+.try-dialog { width: min(960px, 94vw); border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); }
+.try-dialog::backdrop { background: rgb(0 0 0 / 0.6); }
+.try-dialog h2 { margin: 0 0 0.75rem; font-size: 1rem; }
+.try-dialog form { margin-top: 0.75rem; text-align: right; }
+.try-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+.try-pair figure { margin: 0; }
+.try-pair canvas { width: 100%; display: block; }
+.try-pair figcaption { margin-top: 0.3rem; font-size: 0.8rem; color: var(--muted); }
+
 .check { display: flex; gap: 0.5rem; align-items: center; font-size: 0.875rem; }
 .check input { accent-color: var(--accent); }
 [data-status="enhancing"] .state { color: var(--accent); }

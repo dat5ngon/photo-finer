@@ -9,6 +9,21 @@ export const isMobile = navigator.userAgentData?.mobile ?? /Mobi|Android|iPhone|
 export const MAX_OUTPUT_PIXELS = isMobile ? 16e6 : 48e6;
 export const MOBILE_WARN_PIXELS = 12e6;
 
+/**
+ * What each mode runs: the model variant, the output scale (null: the user picks 2x or 4x) and the
+ * sharpening after it. Chosen by PSNR on soft, clean and noisy test photos; see training/README.md.
+ */
+export const AI_MODES = {
+  finer: { label: 'Smart Finer', variant: 'finer', scale: 1, sharpen: 0.5 },
+  'denoise-light': { label: 'Smart Denoise (light)', variant: 'light', scale: 1, sharpen: 0 },
+  'denoise-strong': { label: 'Smart Denoise (strong)', variant: 'main', scale: 1, sharpen: 0 },
+  upscale: { label: 'Upscale', variant: 'main', scale: null, sharpen: 0 },
+};
+
+export function hasVariant(version, variant) {
+  return variant === 'main' || Boolean(version.variants?.[variant]);
+}
+
 export async function loadManifest() {
   const response = await fetch(MANIFEST_URL, { cache: 'no-cache' });
   if (!response.ok) throw new Error(`model list unavailable (HTTP ${response.status})`);
@@ -93,19 +108,20 @@ export class AiEnhancer {
     });
   }
 
-  /** Loads a manifest version entry; resolves with { version, backend, tile, threads }. */
-  async load(version) {
-    if (this.info?.version === version.id) return this.info;
-    this.info = await this.#call({ type: 'load', version });
+  /** Loads one variant of a manifest version; resolves with { version, variant, backend, tile, threads }. */
+  async load(version, variant) {
+    if (this.info?.version === version.id && this.info.variant === variant) return this.info;
+    this.info = null;
+    this.info = await this.#call({ type: 'load', version, variant });
     localStorage.setItem(USED_KEY, '1');
     return this.info;
   }
 
   /**
-   * Upscales and encodes one image; calls run one after another. The bitmap is transferred to the
+   * Enhances and encodes one image; calls run one after another. The bitmap is transferred to the
    * worker and closed there, or closed here if the call is cancelled before it starts.
    */
-  enhance(bitmap, { scale, options }, onProgress) {
+  enhance(bitmap, { scale, strength, sharpen, options }, onProgress) {
     const generation = this.#generation;
     const run = this.#chain.then(() => {
       if (generation !== this.#generation) {
@@ -114,7 +130,11 @@ export class AiEnhancer {
         error.name = 'CancelError';
         throw error;
       }
-      return this.#call({ type: 'enhance', bitmap, scale, maxOutputPixels: MAX_OUTPUT_PIXELS, options }, [bitmap], onProgress);
+      return this.#call(
+        { type: 'enhance', bitmap, scale, strength, sharpenAmount: sharpen, maxOutputPixels: MAX_OUTPUT_PIXELS, options },
+        [bitmap],
+        onProgress,
+      );
     });
     this.#chain = run.catch(() => {});
     return run;

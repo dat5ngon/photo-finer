@@ -1,12 +1,14 @@
 // Cloudflare Worker: receives AI result ratings and serves per-version totals.
 // Stores no IP, no user agent and no exact time: only the day, the rating and its context.
 const MAX_BODY_BYTES = 512;
+const MODES = ['finer', 'denoise-light', 'denoise-strong', 'upscale'];
 const FIELDS = {
   rating: (v) => v === 'up' || v === 'down',
   modelVersion: (v) => typeof v === 'string' && /^v\d{1,4}$/.test(v),
   backend: (v) => v === 'webgpu' || v === 'wasm',
   device: (v) => v === 'mobile' || v === 'desktop',
-  scale: (v) => v === 2 || v === 4,
+  mode: (v) => MODES.includes(v),
+  scale: (v) => v === 1 || v === 2 || v === 4,
 };
 
 function corsHeaders(request, env) {
@@ -64,17 +66,17 @@ async function postRating(request, env, cors) {
   if (!rating) return json({ error: 'invalid rating' }, 400, cors);
 
   const day = new Date().toISOString().slice(0, 10);
-  await env.DB.prepare('INSERT INTO ratings (day, model_version, rating, backend, device, scale) VALUES (?1, ?2, ?3, ?4, ?5, ?6)')
-    .bind(day, rating.modelVersion, rating.rating, rating.backend, rating.device, rating.scale)
+  await env.DB.prepare('INSERT INTO ratings (day, model_version, rating, backend, device, mode, scale) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)')
+    .bind(day, rating.modelVersion, rating.rating, rating.backend, rating.device, rating.mode, rating.scale)
     .run();
   return json(null, 204, cors);
 }
 
 async function getStats(env, cors) {
   const { results } = await env.DB.prepare(
-    `SELECT model_version, backend, device,
+    `SELECT model_version, mode, backend, device,
             SUM(rating = 'up') AS up, SUM(rating = 'down') AS down, COUNT(*) AS total
-       FROM ratings GROUP BY model_version, backend, device ORDER BY model_version, backend, device`,
+       FROM ratings GROUP BY model_version, mode, backend, device ORDER BY model_version, mode, backend, device`,
   ).all();
   return json({ stats: results }, 200, cors ?? {});
 }

@@ -1,4 +1,4 @@
-// Ratings of AI results. Sends only: up or down, model version, 2x or 4x, GPU or CPU, phone or desktop.
+// Ratings of AI results. Sends only: up or down, AI mode, model version, output scale, GPU or CPU, phone or desktop.
 // No photo, file name, size, date or user id. Off unless config.json names an endpoint.
 const CONFIG_URL = new URL('../config.json', import.meta.url);
 
@@ -17,13 +17,14 @@ export async function initFeedback() {
 }
 
 /**
- * @param {{ rating: 'up' | 'down', modelVersion: string, backend: 'webgpu' | 'wasm', device: 'mobile' | 'desktop', scale: number }} rating
+ * @param {{ rating: 'up' | 'down', mode: string, modelVersion: string, backend: 'webgpu' | 'wasm', device: 'mobile' | 'desktop', scale: number }} rating
  * @returns {Promise<boolean>} true when the server accepted it
  */
 export async function sendRating(rating) {
   if (!endpoint) return false;
   const body = JSON.stringify({
     rating: rating.rating,
+    mode: rating.mode,
     modelVersion: rating.modelVersion,
     backend: rating.backend,
     device: rating.device,

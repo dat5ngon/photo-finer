@@ -21,6 +21,7 @@ const APP_FILES = [
   'lib/process.js',
   'lib/runner.js',
   'lib/save.js',
+  'lib/tile.js',
   'lib/zip.js',
   'workers/adjust.worker.js',
   'workers/ai.worker.js',
