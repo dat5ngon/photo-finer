@@ -160,6 +160,11 @@
           <button id="cancel" type="button" class="button" hidden>Cancel</button>
         </div>
         <p id="status" class="status" role="status" aria-live="polite"></p>
+        <!-- iPhone and iPad only: see lib/resume.js. -->
+        <div id="resume" class="results" hidden>
+          <button id="resume-run" type="button" class="button primary">Continue</button>
+          <button id="discard-run" type="button" class="link">Discard this run</button>
+        </div>
         <!-- Safari only: see savesOnTap in lib/device.js. -->
         <div id="results" class="results" hidden>
           <button id="save-result" type="button" class="button primary">Save photo</button>

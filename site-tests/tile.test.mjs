@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { downscale, inputSize, mirror, sharpen, tileCount } from '../site/lib/tile.js';
+import { downscale, inputSize, mirror, planSections, sharpen, tileCount } from '../site/lib/tile.js';
 
 const near = (a, b, eps = 1e-4) => assert.ok(Math.abs(a - b) <= eps, `${a} is not near ${b}`);
 
@@ -51,4 +51,18 @@ test('inputSize caps output pixels and tileCount rounds up', () => {
   const capped = inputSize(4000, 3000, 4, 48e6);
   assert.ok(capped.resized && capped.width * capped.height * 16 <= 48e6);
   assert.equal(tileCount(257, 256, 256), 2);
+});
+
+test('planSections covers every row once, in whole tiles of limited size', () => {
+  for (const [w, h, scale] of [[4032, 3024, 1], [1011, 758, 4], [2016, 1512, 2], [90, 50, 1], [16000, 700, 1]]) {
+    const sections = planSections(w, h, 128, scale);
+    let y = 0;
+    for (const s of sections) {
+      assert.equal(s.y, y);
+      assert.ok(s.y + s.height === h || s.height % 128 === 0);
+      assert.ok(tileCount(w, s.height, 128) <= Math.max(96, Math.ceil(w / 128)));
+      y += s.height;
+    }
+    assert.equal(y, h);
+  }
 });

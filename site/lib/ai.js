@@ -151,6 +151,16 @@ export class AiEnhancer {
     return run;
   }
 
+  /** AI on a slice of a photo; resolves with { pixels, width, height }. See enhanceInSections. */
+  enhanceSection(bitmap, { scale, strength, sharpen, section }, onProgress) {
+    return this.#call({ type: 'enhance', bitmap, scale, strength, sharpenAmount: sharpen, section }, [bitmap], onProgress);
+  }
+
+  /** Encodes a photo from its stored sections. */
+  join(message) {
+    return this.#call({ type: 'join', ...message });
+  }
+
   /** Stops the running image after its current tile and drops the waiting ones. */
   cancel() {
     this.#generation++;

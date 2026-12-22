@@ -1,14 +1,12 @@
 import { savesOnTap } from './device.js';
+import { keysFrom, paddedKey, withStore } from './store.js';
 import { ZipBuilder } from './zip.js';
 
 export const canPickFolder = typeof globalThis.showDirectoryPicker === 'function';
 
 const EXTENSIONS = { 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/png': 'png' };
-const DB_NAME = 'photo-finer';
-const STORE = 'kv';
 const FOLDER_KEY = 'outputDir';
 const RESULT_PREFIX = 'result:';
-const resultRange = () => IDBKeyRange.bound(RESULT_PREFIX, `${RESULT_PREFIX}~`);
 
 export function extensionFor(type) {
   return EXTENSIONS[type] ?? 'img';
@@ -34,27 +32,6 @@ export function downloadBlob(blob, name) {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
-}
-
-function withStore(mode, action) {
-  return new Promise((resolve, reject) => {
-    const open = indexedDB.open(DB_NAME, 1);
-    open.onupgradeneeded = () => open.result.createObjectStore(STORE);
-    open.onerror = () => reject(open.error);
-    open.onsuccess = () => {
-      const db = open.result;
-      const tx = db.transaction(STORE, mode);
-      const request = action(tx.objectStore(STORE));
-      tx.oncomplete = () => {
-        db.close();
-        resolve(request.result);
-      };
-      tx.onerror = () => {
-        db.close();
-        reject(tx.error);
-      };
-    };
-  });
 }
 
 /** The folder chosen on an earlier visit, or null. */
@@ -139,16 +116,15 @@ export class FolderTarget {
 
 /** Deletes the results kept on this device for recovery. */
 export async function dropStoredResults() {
-  if (savesOnTap) await withStore('readwrite', (store) => store.delete(resultRange())).catch(() => {});
+  if (savesOnTap) await withStore('readwrite', (store) => store.delete(keysFrom(RESULT_PREFIX))).catch(() => {});
 }
 
 /** Files from a run that ended in a page reload before they were saved, as ZipTarget.files; empty if none. */
 export async function restoreResults(baseName) {
   if (!savesOnTap) return [];
   try {
-    const entries = await withStore('readonly', (store) => store.getAll(resultRange()));
     const target = new ZipTarget(baseName);
-    for (const entry of entries) target.collect(entry);
+    await target.addStored();
     await target.finish();
     return target.files;
   } catch {
@@ -206,10 +182,21 @@ export class ZipTarget {
     this.collect(entry);
     if (savesOnTap) {
       // Safari may reload the page when memory runs low; the copy on this device survives that.
-      const key = RESULT_PREFIX + String(this.#stored++).padStart(6, '0');
+      const key = paddedKey(RESULT_PREFIX, this.#stored++);
       await withStore('readwrite', (store) => store.put(entry, key)).catch(() => {});
     }
     return finalName;
+  }
+
+  /** Takes in the results an interrupted run left on this device; returns how many. */
+  async addStored() {
+    const entries = await withStore('readonly', (store) => store.getAll(keysFrom(RESULT_PREFIX)));
+    for (const entry of entries) {
+      this.#names.add(entry.name);
+      this.collect(entry);
+    }
+    this.#stored = entries.length;
+    return entries.length;
   }
 
   collect({ name, data, type, crc }) {

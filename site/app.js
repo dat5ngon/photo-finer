@@ -3,6 +3,7 @@ import { decode, fitWithin } from './lib/process.js';
 import { dropThumbnails, lazyThumbnail } from './lib/thumbs.js';
 import { inputSize, tileCount } from './lib/tile.js';
 import { visibleArea } from './lib/view.js';
+import { describeStop, dropJob, endRecord, enhanceInSections, finishPhoto, loadJob, noteProgress, saveJob, startRecord } from './lib/resume.js';
 import { createRunner } from './lib/runner.js';
 import { isIOS, isMobile } from './lib/device.js';
 import { initFeedback, sendRating } from './lib/feedback.js';
@@ -107,6 +108,9 @@ const els = {
   process: $('process'),
   cancel: $('cancel'),
   status: $('status'),
+  resume: $('resume'),
+  resumeRun: $('resume-run'),
+  discardRun: $('discard-run'),
   results: $('results'),
   saveResult: $('save-result'),
   downloadResult: $('download-result'),
@@ -139,6 +143,9 @@ const state = {
   cancelRequested: false,
   /** Finished files waiting for a tap (Safari): { files, next, unsaved, restored }. Kept until the next run. */
   results: null,
+  /** An AI run cut off by a page reload: { settings, photos }. */
+  job: null,
+  wakeLock: null,
   runner: null,
   outputDir: null,
   ai: new AiEnhancer(),
@@ -599,6 +606,71 @@ function discardResult() {
   setStatus('Discarded.');
 }
 
+// ---- Continuing an interrupted run (iPhone and iPad) ----
+
+function setJob(job) {
+  state.job = job;
+  els.resume.hidden = !job;
+  if (job) els.resumeRun.textContent = job.photos.length > 1 ? `Continue with ${job.photos.length} photos` : 'Continue';
+}
+
+async function offerResume() {
+  if (!isIOS) return;
+  const job = await loadJob();
+  if (!job || state.running || state.items.length) return;
+  const stop = describeStop();
+  setJob(job);
+  setStatus(`The last AI run ${stop || 'was cut off'}. The finished part is still here.`);
+}
+
+/** Puts the interrupted run's photos and settings back, then carries on. */
+async function resumeRun() {
+  const { job } = state;
+  const { params, format, quality, ai } = job.settings;
+  if (!state.manifest) {
+    setStatus('The AI model list is still loading. Try again in a moment.', true);
+    return;
+  }
+  if (state.items.length) clearItems();
+  forgetCleared();
+  for (const slider of sliders) slider.value = String(params[slider.id]);
+  readParams();
+  els.format.value = format;
+  els.quality.value = quality;
+  const [choice, level] = ai.mode.split('-');
+  els.aiChoices.find((radio) => radio.value === choice).checked = true;
+  if (level) els.aiLevel.value = level;
+  if (choice === 'upscale') els.aiScale.value = String(ai.scale);
+  els.aiStrength.value = String(Math.round(ai.strength * 100));
+  els.aiVersion.value = versionById(ai.versionId).id;
+  updateOutputs();
+  addFiles(job.photos.map(({ file }) => file));
+  for (const item of state.items) item.jobIndex = job.photos.find(({ file }) => file === item.file).index;
+  setJob(null);
+  await processAll({ resume: true });
+}
+
+async function discardRun() {
+  setJob(null);
+  await dropJob();
+  setStatus('Discarded.');
+}
+
+/** Phones lock while AI runs for minutes, and Safari may then drop the page. */
+async function keepAwake() {
+  if (state.wakeLock || !navigator.wakeLock || document.hidden) return;
+  try {
+    const lock = await navigator.wakeLock.request('screen');
+    state.wakeLock = lock;
+    lock.addEventListener('release', () => {
+      if (state.wakeLock === lock) state.wakeLock = null;
+    });
+    if (!state.running) lock.release();
+  } catch {
+    // Refused, for example in low power mode: the run still works.
+  }
+}
+
 // ---- Batch processing ----
 
 function setRunning(running) {
@@ -612,9 +684,10 @@ function setRunning(running) {
   updateQueueUi();
 }
 
-async function processAll() {
+/** @param {{ resume?: boolean }} [opts] resume carries on an interrupted run instead of starting over */
+async function processAll({ resume = false } = {}) {
   if (state.running || state.trying || !state.items.length) return;
-  if (state.results?.unsaved && !window.confirm('The last result is not saved yet. Process again and discard it?')) return;
+  if (!resume && (state.results?.unsaved || state.job) && !window.confirm('The last result is not saved yet. Process again and discard it?')) return;
   let target;
   try {
     target = await openTarget();
@@ -638,6 +711,7 @@ async function processAll() {
   const savedKey = settingsKey();
   els.showFailed.hidden = true;
   setResults(null);
+  setJob(null);
   if (isMobile) zoomOut(); // frees the full-size photo
 
   setRunning(true);
@@ -651,6 +725,8 @@ async function processAll() {
   els.progress.hidden = false;
 
   const progressText = () => `Processed ${done} of ${items.length}`;
+  const inSections = useAi && isIOS;
+  keepAwake();
 
   try {
     state.runner ??= createRunner();
@@ -661,7 +737,23 @@ async function processAll() {
       aiInfo = await loadAi(ai);
       where += ` and ${ai.label} on ${backendLabel(aiInfo)}`;
     }
-    await dropStoredResults();
+    let before = 0;
+    if (resume) {
+      before = await target.addStored();
+    } else {
+      await dropStoredResults();
+      if (isIOS) await dropJob();
+      if (inSections) {
+        items.forEach((item, index) => {
+          item.jobIndex = index;
+        });
+        setStatus('Preparing...');
+        const settings = { params, format: options.type, quality: els.quality.value, ai: { mode: ai.mode, scale: ai.scale, strength: ai.strength, versionId: ai.version.id } };
+        // Without room to store the photos the run still works; it just cannot continue after a reload.
+        await saveJob(settings, items.map((item) => item.file)).catch(() => dropJob());
+      }
+    }
+    if (inSections) startRecord(backendLabel(aiInfo));
     const startedAt = performance.now();
     setStatus(`Processing ${plural(items.length, 'photo')} with ${where}...`);
 
@@ -676,10 +768,14 @@ async function processAll() {
             () => setItemStatus(item, 'working'),
           );
           setItemStatus(item, 'enhancing');
-          result = await state.ai.enhance(adjusted.bitmap, { ...ai, options }, (p) => {
+          const onProgress = (p) => {
+            noteProgress(item.file.name, Math.round((p.done / p.total) * 100));
             setItemStatus(item, 'enhancing', `${Math.round((p.done / p.total) * 100)}%`);
-            setStatus(`${progressText()}; AI on ${item.file.name}: ${Math.round((p.done / p.total) * 100)}%, about ${Math.ceil(p.etaMs / 1000)} s left`);
-          });
+            setStatus(`${progressText()}; AI on ${item.file.name}: ${Math.round((p.done / p.total) * 100)}%, about ${durationText(p.etaMs)} left`);
+          };
+          result = inSections
+            ? await enhanceInSections(state.ai, adjusted.bitmap, { ...ai, options }, item.jobIndex, { onProgress, isCancelled: () => state.cancelRequested })
+            : await state.ai.enhance(adjusted.bitmap, { ...ai, options }, onProgress);
           if (result.resized || (isMobile && adjusted.resized)) notes.add(`some photos were reduced before AI to keep results under ${megapixels(MAX_OUTPUT_PIXELS)} MP`);
           else if (adjusted.resized) notes.add("some photos were downscaled to fit this device's limits");
         } else {
@@ -705,6 +801,7 @@ async function processAll() {
           setItemStatus(item, 'failed', errorText(e));
         }
       } finally {
+        if (inSections) await finishPhoto(item.jobIndex);
         done++;
         els.progress.value = done;
         if (!state.cancelRequested) setStatus(`${progressText()}...`);
@@ -715,9 +812,10 @@ async function processAll() {
     const seconds = ((performance.now() - startedAt) / 1000).toFixed(1);
     if (target.savesOnTap) state.ai.release();
     const parts = target.savesOnTap
-      ? [`Finished ${saved} of ${items.length} in ${seconds} s${saved ? '. Tap the button below to save' : ''}`]
+      ? [`Finished ${saved} of ${items.length} in ${seconds} s${before ? `, plus ${before} from before` : ''}${target.files.length ? '. Tap the button below to save' : ''}`]
       : [`Saved ${saved} of ${items.length} to ${target.label} in ${seconds} s`];
     setResults(target.files);
+    if (inSections) await dropJob();
     if (cancelled) parts.push(`${cancelled} cancelled`);
     parts.push(...notes);
     setStatus(`${parts.join('; ')}.`);
@@ -726,7 +824,9 @@ async function processAll() {
   } catch (e) {
     setStatus(`Processing stopped: ${errorText(e)}`, true);
   } finally {
+    endRecord();
     setRunning(false);
+    state.wakeLock?.release();
     refreshSaved();
   }
 }
@@ -1059,10 +1159,15 @@ els.aiVersion.addEventListener('change', () => {
   updateAiUi();
 });
 els.chooseFolder.addEventListener('click', chooseFolder);
-els.process.addEventListener('click', processAll);
+els.process.addEventListener('click', () => processAll());
 els.cancel.addEventListener('click', cancelAll);
 els.clear.addEventListener('click', clearItems);
 els.undoClear.addEventListener('click', undoClear);
+els.resumeRun.addEventListener('click', resumeRun);
+els.discardRun.addEventListener('click', discardRun);
+document.addEventListener('visibilitychange', () => {
+  if (state.running) keepAwake();
+});
 els.saveResult.addEventListener('click', saveResult);
 els.downloadResult.addEventListener('click', downloadResult);
 els.discardResult.addEventListener('click', discardResult);
@@ -1143,7 +1248,7 @@ restoreResults(ZIP_NAME).then((files) => {
   if (!files.length || state.running || state.results) return;
   setResults(files, true);
   setStatus('Your last result is still on this device.');
-});
+}).then(offerResume);
 loadOutputFolder().then((dir) => {
   state.outputDir = dir;
   updateFolderUi();

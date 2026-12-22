@@ -1,11 +1,11 @@
 // AI Enhance: runs the ONNX upscaler on one image at a time, in fixed-size padded tiles.
 import { crc32 } from '../lib/crc32.js';
-import { downscale, inputSize, mirror, sharpen } from '../lib/tile.js';
+import { keysFrom, withStore } from '../lib/store.js';
+import { downscale, inputSize, mirror, sharpen, TILE_PAD } from '../lib/tile.js';
 
 const ORT_DIR = new URL('../vendor/onnxruntime-web-1.31.1/', import.meta.url);
 const MODELS_DIR = new URL('../models/', import.meta.url);
 const MODEL_CACHE = 'models';
-const TILE_PAD = 16;
 
 let ort = null;
 let session = null;
@@ -23,7 +23,9 @@ self.onmessage = async ({ data }) => {
       self.postMessage({ type: 'loaded', id: data.id, ...info });
     } else if (data.type === 'enhance') {
       const result = await enhance(data);
-      self.postMessage({ type: 'result', id: data.id, ...result });
+      self.postMessage({ type: 'result', id: data.id, ...result }, result.pixels ? [result.pixels] : []);
+    } else if (data.type === 'join') {
+      self.postMessage({ type: 'result', id: data.id, ...(await join(data)) });
     }
   } catch (e) {
     self.postMessage({ type: 'error', id: data.id, error: e instanceof Error ? e.message : String(e), cancelled: e?.name === 'CancelError' });
@@ -48,8 +50,9 @@ async function loadRuntime(backend) {
   const entry = backend === 'webgpu' ? 'ort.webgpu.min.mjs' : 'ort.wasm.min.mjs';
   ort = await import(new URL(entry, ORT_DIR).href);
   ort.env.wasm.wasmPaths = ORT_DIR.href;
-  // Threads need cross-origin isolation, which the Service Worker turns on from the second visit.
-  ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, self.navigator.hardwareConcurrency || 1) : 1;
+  // Threads need cross-origin isolation, which the Service Worker turns on from the second visit. On the GPU
+  // they gain nothing, and each worker restart left their memory behind (2.5 GB after three restarts).
+  ort.env.wasm.numThreads = backend === 'wasm' && self.crossOriginIsolated ? Math.min(4, self.navigator.hardwareConcurrency || 1) : 1;
 }
 
 /** Fetches a model file (served from the Service Worker cache after the first time) and checks its hash. */
@@ -119,12 +122,14 @@ class CancelError extends Error {
 /**
  * scale: output size against the input (1, 2 or 4). strength: 0..1 mix of the AI result over the input.
  * sharpenAmount: unsharp mask applied to the AI result at output size.
+ * section: when the bitmap is a slice of a photo, the rows of it to produce; the rest is context for the
+ * model. Returns their raw RGBA pixels instead of an encoded photo.
  */
-async function enhance({ id, bitmap, scale, strength, sharpenAmount, maxOutputPixels, options }) {
+async function enhance({ id, bitmap, scale, strength, sharpenAmount, maxOutputPixels, options, section }) {
   if (!loaded) throw new Error('model not loaded');
   if (!session) await openSession(loaded);
   const { tile, modelScale } = loaded;
-  const size = inputSize(bitmap.width, bitmap.height, scale, maxOutputPixels);
+  const size = section ? { width: bitmap.width, height: bitmap.height, resized: false } : inputSize(bitmap.width, bitmap.height, scale, maxOutputPixels);
   const W = size.width;
   const H = size.height;
 
@@ -137,8 +142,9 @@ async function enhance({ id, bitmap, scale, strength, sharpenAmount, maxOutputPi
   const src = new OffscreenCanvas(tile + 2 * TILE_PAD, tile + 2 * TILE_PAD);
   const srcCtx = src.getContext('2d', { willReadFrequently: true });
 
-  const out = new OffscreenCanvas(W * scale, H * scale);
-  const outCtx = out.getContext('2d');
+  const core = section ?? { top: 0, height: H };
+  const out = new OffscreenCanvas(W * scale, core.height * scale);
+  const outCtx = out.getContext('2d', { willReadFrequently: Boolean(section) });
   outCtx.imageSmoothingQuality = 'high';
 
   const S = tile + 2 * TILE_PAD;
@@ -146,7 +152,7 @@ async function enhance({ id, bitmap, scale, strength, sharpenAmount, maxOutputPi
   const input = new Float32Array(3 * plane);
 
   const cols = Math.ceil(W / tile);
-  const rows = Math.ceil(H / tile);
+  const rows = Math.ceil(core.height / tile);
   const total = cols * rows;
   const started = performance.now();
   let done = 0;
@@ -158,17 +164,18 @@ async function enhance({ id, bitmap, scale, strength, sharpenAmount, maxOutputPi
         const x0 = tx * tile;
         const y0 = ty * tile;
         const w = Math.min(tile, W - x0);
-        const h = Math.min(tile, H - y0);
+        const h = Math.min(tile, core.height - y0);
+        const srcY = core.top + y0;
 
         // Every tile has the same padded shape; outside the image it mirrors, as repeating the edge turns noise into streaks.
         const left = Math.max(0, x0 - TILE_PAD);
-        const top = Math.max(0, y0 - TILE_PAD);
+        const top = Math.max(0, srcY - TILE_PAD);
         const cw = Math.min(W, x0 + tile + TILE_PAD) - left;
-        const ch = Math.min(H, y0 + tile + TILE_PAD) - top;
+        const ch = Math.min(H, srcY + tile + TILE_PAD) - top;
         srcCtx.drawImage(bitmap, left, top, cw, ch, 0, 0, cw, ch);
         const pixels = srcCtx.getImageData(0, 0, cw, ch).data;
         for (let y = 0; y < S; y++) {
-          const sy = mirror(y0 - TILE_PAD + y, H) - top;
+          const sy = mirror(srcY - TILE_PAD + y, H) - top;
           for (let x = 0; x < S; x++) {
             const p = (sy * cw + mirror(x0 - TILE_PAD + x, W) - left) * 4;
             const i = y * S + x;
@@ -217,8 +224,9 @@ async function enhance({ id, bitmap, scale, strength, sharpenAmount, maxOutputPi
     const tileMs = (performance.now() - started) / total;
     if (strength < 1) {
       outCtx.globalAlpha = 1 - strength;
-      outCtx.drawImage(bitmap, 0, 0, out.width, out.height);
+      outCtx.drawImage(bitmap, 0, -core.top * scale, W * scale, H * scale);
     }
+    if (section) return { pixels: outCtx.getImageData(0, 0, out.width, out.height).data.buffer, width: out.width, height: out.height };
     // Encoding is the memory peak, and Safari reloaded the page here: drop everything no longer needed first.
     bitmap.close();
     if (loaded.lowMemory) {
@@ -233,4 +241,21 @@ async function enhance({ id, bitmap, scale, strength, sharpenAmount, maxOutputPi
     out.height = 1;
     if (cancelledJob === id) cancelledJob = null;
   }
+}
+
+/** Puts a photo's stored sections together and encodes it. Needs no model. */
+async function join({ prefix, width, height, options }) {
+  const out = new OffscreenCanvas(width, height);
+  const ctx = out.getContext('2d');
+  let rows = 0;
+  for (const key of await withStore('readonly', (store) => store.getAllKeys(keysFrom(prefix)))) {
+    const part = await withStore('readonly', (store) => store.get(key));
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(part.pixels), part.width, part.height), 0, part.y);
+    rows += part.height;
+  }
+  if (rows !== height) throw new Error('part of this photo is missing; process it again');
+  const blob = await out.convertToBlob({ type: options.type, quality: options.quality });
+  out.width = 1;
+  out.height = 1;
+  return { blob, crc: crc32(new Uint8Array(await blob.arrayBuffer())), width, height };
 }

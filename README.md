@@ -27,13 +27,14 @@ Then open http://localhost:8080. `serve.py` serves `site/` with the right MIME t
 - `site/lib/process.js`: decode, adjust and encode one photo at full size; shared by workers and the main thread.
 - `site/lib/runner.js`: worker pool (cores - 1, at most 4, at most 2 on phones), with a main-thread fallback where workers cannot use WebGL2.
 - `site/lib/save.js`: folder saving (File System Access API, folder remembered in IndexedDB) and ZIP download.
+- `site/lib/store.js`: the one IndexedDB store, used by the page and the AI worker.
 - `site/lib/zip.js`, `site/lib/crc32.js`: a small store-only ZIP writer, used instead of JSZip because JPEG and WebP gain nothing from deflate and it avoids a dependency.
 - `site/lib/ai.js`, `site/workers/ai.worker.js`: AI Enhance. One worker, one photo at a time, fixed-size padded tiles (256 px on WebGPU, 192 px on WASM) so WebGPU compiles its shaders once.
 - `site/lib/tile.js`, `site/lib/view.js`: pixel math for AI tiles and the 100% view; tests in `site-tests/`, run with `node --test site-tests/tile.test.mjs site-tests/view.test.mjs`.
 - `site/lib/thumbs.js`: thumbnails, made one at a time as they scroll into view.
 - `site/models/`: published model versions and `manifest.json` (see `site/models/README.md`).
 - `site/vendor/`: pinned third-party files (see each folder's `VENDOR.md`).
-- `site/sw.js`: Service Worker. Network first for app files, cache first for versioned vendor and model files, and COOP/COEP headers so WASM can use threads (GitHub Pages cannot set headers).
+- `site/sw.js`: Service Worker. Network first for app files, cache first for versioned vendor and model files, and COOP/COEP headers so WASM can use threads (GitHub Pages cannot set headers). Only the CPU path uses them: on the GPU they gained nothing and leaked memory at every worker restart.
 - `site/lib/feedback.js`, `site/config.json`: ratings; `feedbackUrl` empty means off.
 - `training/`: model tooling, never published. See `training/README.md`.
 - `feedback/`: the ratings Worker, never published by Pages. See `feedback/README.md`.
@@ -55,6 +56,8 @@ Then open http://localhost:8080. `serve.py` serves `site/` with the right MIME t
 - Preview gestures: double-click zooms, a drag or the arrow keys move the zoomed photo, Escape leaves it, and a single click tries AI there when a mode is on.
 - Folder saving never overwrites: a second run writes `name-enhanced-1.jpg` and so on.
 - Safari, and every browser on iPhone and iPad: nothing downloads by itself. The app keeps the finished bytes in page memory until the next run, plus a copy in IndexedDB that survives a page reload (deleted after sharing, on Discard, or at the next run), and shows a Save button; on iPhone and iPad it opens the share sheet, with a plain download as the alternative. This avoids Safari's "WebKitBlobResource error 1", seen after AI runs; the exact cause is not confirmed. The AI worker is shut down after each batch there to free memory. See `site/lib/device.js`.
+- AI runs on iPhone and iPad continue after a page reload (`site/lib/resume.js`), because Safari dropped a long run at 51% for a reason not yet known. Each photo is processed in sections of about 96 tiles, stored in IndexedDB as raw pixels, with the AI worker restarted between sections on the GPU; the unfinished photos and settings are stored too. A reload costs at most one section, and the result is byte-identical to an uninterrupted run. All of it is deleted when the run ends, is discarded, or a new one starts. The status line then says where and how the run stopped.
+- The screen is kept awake while photos are processed, where the browser allows it.
 - ZIP mode keeps all results in memory until the batch ends; archives split at 1.5 GB.
 - Limits: 500 photos per list, 200 MB per file. HEIC and RAW files cannot be decoded by most browsers.
 - To turn the Service Worker's cross-origin isolation off, set `ISOLATE = false` in `site/sw.js`.

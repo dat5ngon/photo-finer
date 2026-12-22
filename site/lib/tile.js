@@ -1,5 +1,9 @@
 // Pixel math for AI tiles. Images are planar RGB Float32Arrays of a square tile, values 0..1.
 const MAX_EDGE = 16384;
+/** Pixels around each tile that the model sees but that are cut from its output. */
+export const TILE_PAD = 16;
+const SECTION_TILES = 96;
+const SECTION_BYTES = 8e6;
 
 /** Largest input size whose output (scale times larger) stays within maxOutputPixels and the canvas edge limit. */
 export function inputSize(width, height, scale, maxOutputPixels) {
@@ -12,6 +16,18 @@ export function inputSize(width, height, scale, maxOutputPixels) {
 export function mirror(index, length) {
   const i = index < 0 ? -index : index >= length ? 2 * (length - 1) - index : index;
   return Math.min(length - 1, Math.max(0, i));
+}
+
+/**
+ * Splits an image into full-width sections of whole tile rows: about 96 tiles, and about 8 MB of output.
+ * @returns {{ y: number, height: number }[]} in input pixels
+ */
+export function planSections(width, height, tile, scale) {
+  const rowBytes = width * scale * tile * scale * 4;
+  const rows = Math.max(1, Math.floor(Math.min(SECTION_TILES / Math.ceil(width / tile), SECTION_BYTES / rowBytes)));
+  const sections = [];
+  for (let y = 0; y < height; y += rows * tile) sections.push({ y, height: Math.min(rows * tile, height - y) });
+  return sections;
 }
 
 export function tileCount(width, height, tile) {
