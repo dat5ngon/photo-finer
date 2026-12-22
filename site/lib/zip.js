@@ -16,8 +16,9 @@ export class ZipBuilder {
     return this.count === 0 || (this.count < MAX_ENTRIES && this.#offset + byteLength + 64 * 1024 < MAX_PART_BYTES);
   }
 
-  /** @param {string} name @param {Blob} blob @param {number} crc CRC-32 of the blob's bytes */
-  add(name, blob, crc, date = new Date()) {
+  /** @param {string} name @param {Blob | Uint8Array} data @param {number} crc CRC-32 of its bytes */
+  add(name, data, crc, date = new Date()) {
+    const size = data.size ?? data.byteLength;
     const nameBytes = new TextEncoder().encode(name);
     const { time, day } = dosDateTime(date);
 
@@ -29,11 +30,11 @@ export class ZipBuilder {
     local.setUint16(10, time, true);
     local.setUint16(12, day, true);
     local.setUint32(14, crc, true);
-    local.setUint32(18, blob.size, true);
-    local.setUint32(22, blob.size, true);
+    local.setUint32(18, size, true);
+    local.setUint32(22, size, true);
     local.setUint16(26, nameBytes.length, true);
     local.setUint16(28, 0, true);
-    this.#parts.push(local.buffer, nameBytes, blob);
+    this.#parts.push(local.buffer, nameBytes, data);
 
     const central = new DataView(new ArrayBuffer(46));
     central.setUint32(0, 0x02014b50, true);
@@ -44,15 +45,15 @@ export class ZipBuilder {
     central.setUint16(12, time, true);
     central.setUint16(14, day, true);
     central.setUint32(16, crc, true);
-    central.setUint32(20, blob.size, true);
-    central.setUint32(24, blob.size, true);
+    central.setUint32(20, size, true);
+    central.setUint32(24, size, true);
     central.setUint16(28, nameBytes.length, true);
     // Extra, comment, disk, internal and external attributes stay 0.
     central.setUint32(42, this.#offset, true);
     this.#central.push(central.buffer, nameBytes);
     this.#centralSize += 46 + nameBytes.length;
 
-    this.#offset += 30 + nameBytes.length + blob.size;
+    this.#offset += 30 + nameBytes.length + size;
     this.count++;
   }
 

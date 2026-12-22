@@ -1,3 +1,4 @@
+import { isMobile } from './device.js';
 import { processImage } from './process.js';
 
 const WORKER_URL = new URL('../workers/adjust.worker.js', import.meta.url);
@@ -13,10 +14,9 @@ export class CancelError extends Error {
 /** Parallel jobs for this device: cores - 1, between 1 and 4, at most 2 on phones and low-memory devices. */
 export function poolSize() {
   const cores = navigator.hardwareConcurrency || 2;
-  const mobile = navigator.userAgentData?.mobile ?? /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
   const lowMemory = navigator.deviceMemory !== undefined && navigator.deviceMemory <= 4;
   const size = Math.max(1, Math.min(4, cores - 1));
-  return mobile || lowMemory ? Math.min(size, 2) : size;
+  return isMobile || lowMemory ? Math.min(size, 2) : size;
 }
 
 /**

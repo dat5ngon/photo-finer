@@ -53,6 +53,7 @@ Then open http://localhost:8080. `serve.py` serves `site/` with the right MIME t
 - The fitted preview renders a screen-sized copy, so Sharpen and Denoise look weaker there than in the saved file. The 100% view uses the full-size photo and the export shader; it holds the decoded photo in memory (about 48 MB for 12 MP) until you leave it.
 - Preview gestures: double-click zooms, a drag or the arrow keys move the zoomed photo, Escape leaves it, and a single click tries AI there when a mode is on.
 - Folder saving never overwrites: a second run writes `name-enhanced-1.jpg` and so on.
+- Safari, and every browser on iPhone and iPad: nothing downloads by itself. The app keeps the finished bytes in page memory until the next run and shows a Save button; on iPhone and iPad it opens the share sheet, with a plain download as the alternative. This avoids Safari's "WebKitBlobResource error 1", seen after AI runs; the exact cause is not confirmed. The AI worker is shut down after each batch there to free memory. See `site/lib/device.js`.
 - ZIP mode keeps all results in memory until the batch ends; archives split at 1.5 GB.
 - Limits: 500 photos per list, 200 MB per file. HEIC and RAW files cannot be decoded by most browsers.
 - To turn the Service Worker's cross-origin isolation off, set `ISOLATE = false` in `site/sw.js`.

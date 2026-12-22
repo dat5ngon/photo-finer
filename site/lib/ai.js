@@ -1,10 +1,11 @@
 // Main-thread side of AI Enhance: model manifest, version choice and the single AI worker.
+import { isMobile } from './device.js';
+
 const MANIFEST_URL = new URL('../models/manifest.json', import.meta.url);
 const VERSION_KEY = 'modelVersion';
 const USED_KEY = 'aiUsed';
 const SEEN_KEY = 'modelSeen';
 
-export const isMobile = navigator.userAgentData?.mobile ?? /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
 /** Output size cap: 4x of a 12 MP photo is 192 MP, beyond what a browser tab can hold. */
 export const MAX_OUTPUT_PIXELS = isMobile ? 16e6 : 48e6;
 export const MOBILE_WARN_PIXELS = 12e6;
@@ -90,6 +91,11 @@ export class AiEnhancer {
     };
     this.#worker = worker;
     return worker;
+  }
+
+  /** Shuts the worker down to free the model's memory; the next load() starts a new one. */
+  release() {
+    this.#fail(new Error('AI was stopped'));
   }
 
   #fail(error) {

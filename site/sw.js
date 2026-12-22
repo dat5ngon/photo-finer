@@ -17,6 +17,7 @@ const APP_FILES = [
   'shaders/adjust.frag.js',
   'lib/ai.js',
   'lib/crc32.js',
+  'lib/device.js',
   'lib/feedback.js',
   'lib/process.js',
   'lib/runner.js',

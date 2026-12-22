@@ -4,13 +4,13 @@ import { dropThumbnails, lazyThumbnail } from './lib/thumbs.js';
 import { inputSize, tileCount } from './lib/tile.js';
 import { visibleArea } from './lib/view.js';
 import { createRunner } from './lib/runner.js';
+import { isIOS, isMobile } from './lib/device.js';
 import { initFeedback, sendRating } from './lib/feedback.js';
 import {
   AI_MODES,
   AiEnhancer,
   chosenVersion,
   hasVariant,
-  isMobile,
   loadManifest,
   MAX_OUTPUT_PIXELS,
   MOBILE_WARN_PIXELS,
@@ -19,6 +19,7 @@ import {
 } from './lib/ai.js';
 import {
   canPickFolder,
+  downloadFile,
   ensureWriteAccess,
   extensionFor,
   FolderTarget,
@@ -50,6 +51,7 @@ const STATUS_LABELS = {
   working: 'Working',
   enhancing: 'AI',
   saving: 'Saving',
+  ready: 'Ready',
   saved: 'Saved',
   changed: 'Changed',
   failed: 'Failed',
@@ -102,6 +104,9 @@ const els = {
   process: $('process'),
   cancel: $('cancel'),
   status: $('status'),
+  results: $('results'),
+  saveResult: $('save-result'),
+  downloadResult: $('download-result'),
   showFailed: $('show-failed'),
   undoClear: $('undo-clear'),
   scopeNote: $('scope-note'),
@@ -128,6 +133,8 @@ const state = {
   /** At 100%: the full-size image and the visible part of it. Null when the photo is fitted. */
   zoom: null,
   cancelRequested: false,
+  /** Finished files waiting for a tap (Safari): { files, next, unsaved }. Kept until the next run. */
+  results: null,
   runner: null,
   outputDir: null,
   ai: new AiEnhancer(),
@@ -511,6 +518,73 @@ async function openTarget() {
   return new FolderTarget(state.outputDir);
 }
 
+// ---- Saving on tap (Safari) ----
+
+function canShare(file) {
+  if (!isIOS || !navigator.canShare) return false;
+  const blob = file.make();
+  return navigator.canShare({ files: [new File([blob], file.name, { type: blob.type })] });
+}
+
+function setResults(files) {
+  state.results = files?.length ? { files, next: 0, unsaved: true } : null;
+  updateResults();
+}
+
+function updateResults() {
+  const { results } = state;
+  els.results.hidden = !results;
+  els.process.classList.toggle('primary', !results?.unsaved);
+  if (!results) return;
+  const file = results.files[results.next];
+  const what = file.name.endsWith('.zip') ? 'ZIP' : 'photo';
+  const part = results.files.length > 1 ? ` ${results.next + 1} of ${results.files.length}` : '';
+  els.saveResult.textContent = `Save ${what}${part}${results.unsaved ? '' : ' again'}`;
+  els.saveResult.classList.toggle('primary', results.unsaved);
+  els.results.classList.toggle('done', !results.unsaved);
+  results.share = canShare(file);
+  els.downloadResult.hidden = !results.share;
+}
+
+/** Moves on to the next part, or marks the photos saved after the last one. */
+function resultSaved() {
+  const { results } = state;
+  if (!results) return;
+  results.next = (results.next + 1) % results.files.length;
+  if (results.next === 0) {
+    results.unsaved = false;
+    for (const item of state.items) if (item.status === 'ready') setItemStatus(item, 'saved', item.savedName);
+    refreshSaved();
+  }
+  updateResults();
+}
+
+function downloadResult() {
+  const file = state.results.files[state.results.next];
+  downloadFile(file);
+  setStatus(`Downloading ${file.name}. If Safari shows an error, tap save again: the photo is still here.`);
+  resultSaved();
+}
+
+/** Must call share() straight from the tap. */
+async function saveResult() {
+  const { results } = state;
+  if (!results.share) {
+    downloadResult();
+    return;
+  }
+  const file = results.files[results.next];
+  const blob = file.make();
+  try {
+    await navigator.share({ files: [new File([blob], file.name, { type: blob.type })] });
+    if (state.results !== results) return;
+    setStatus(`Shared ${file.name}.`);
+    resultSaved();
+  } catch (e) {
+    if (e?.name !== 'AbortError') setStatus(`Could not open the share menu (${errorText(e)}). Use Download instead.`, true);
+  }
+}
+
 // ---- Batch processing ----
 
 function setRunning(running) {
@@ -526,6 +600,7 @@ function setRunning(running) {
 
 async function processAll() {
   if (state.running || state.trying || !state.items.length) return;
+  if (state.results?.unsaved && !window.confirm('The last result is not saved yet. Process again and discard it?')) return;
   let target;
   try {
     target = await openTarget();
@@ -548,6 +623,7 @@ async function processAll() {
 
   const savedKey = settingsKey();
   els.showFailed.hidden = true;
+  setResults(null);
 
   setRunning(true);
   state.cancelRequested = false;
@@ -598,7 +674,7 @@ async function processAll() {
         const name = await target.save(outputName(item.file.name, result.blob.type), result.blob, result.crc);
         item.savedKey = savedKey;
         item.savedName = name;
-        setItemStatus(item, 'saved', name);
+        setItemStatus(item, target.savesOnTap ? 'ready' : 'saved', name);
         saved++;
         if (aiInfo && state.feedbackOn) addRating(item, { modelVersion: aiInfo.version, backend: aiInfo.backend, mode: ai.mode, scale: ai.scale });
         if (result.blob.type !== options.type) {
@@ -621,7 +697,11 @@ async function processAll() {
 
     await target.finish();
     const seconds = ((performance.now() - startedAt) / 1000).toFixed(1);
-    const parts = [`Saved ${saved} of ${items.length} to ${target.label} in ${seconds} s`];
+    if (target.savesOnTap) state.ai.release();
+    const parts = target.savesOnTap
+      ? [`Finished ${saved} of ${items.length} in ${seconds} s${saved ? '. Tap the button below to save' : ''}`]
+      : [`Saved ${saved} of ${items.length} to ${target.label} in ${seconds} s`];
+    setResults(target.files);
     if (cancelled) parts.push(`${cancelled} cancelled`);
     parts.push(...notes);
     setStatus(`${parts.join('; ')}.`);
@@ -963,6 +1043,8 @@ els.process.addEventListener('click', processAll);
 els.cancel.addEventListener('click', cancelAll);
 els.clear.addEventListener('click', clearItems);
 els.undoClear.addEventListener('click', undoClear);
+els.saveResult.addEventListener('click', saveResult);
+els.downloadResult.addEventListener('click', downloadResult);
 els.showFailed.addEventListener('click', () => {
   showSection('photos');
   const item = state.items.find((i) => i.status === 'failed');
@@ -975,7 +1057,7 @@ els.tabs.addEventListener('click', (event) => {
 // After the per-control handlers, which may adjust other AI fields.
 els.controls.addEventListener('change', refreshSaved);
 window.addEventListener('beforeunload', (event) => {
-  if (state.running) event.preventDefault();
+  if (state.running || state.results?.unsaved) event.preventDefault();
 });
 
 els.addPhotos.addEventListener('click', () => els.fileInput.click());

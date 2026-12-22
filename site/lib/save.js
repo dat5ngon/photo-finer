@@ -1,3 +1,4 @@
+import { savesOnTap } from './device.js';
 import { ZipBuilder } from './zip.js';
 
 export const canPickFolder = typeof globalThis.showDirectoryPicker === 'function';
@@ -134,8 +135,27 @@ export class FolderTarget {
   }
 }
 
-/** Collects results and downloads them as ZIP parts; a batch of one downloads the photo itself. */
+let tapUrl = null;
+
+/** Downloads a finished file from its own bytes, with a fresh link each time so a failed save can be repeated. */
+export function downloadFile(file) {
+  if (tapUrl) URL.revokeObjectURL(tapUrl);
+  tapUrl = URL.createObjectURL(file.make());
+  const link = document.createElement('a');
+  link.href = tapUrl;
+  link.download = file.name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+
+/**
+ * Collects results as ZIP parts; a batch of one stays a plain photo. Downloads them at the end, or with
+ * savesOnTap leaves them in `files` as { name, make } for the user to save, where make() returns a new Blob.
+ */
 export class ZipTarget {
+  savesOnTap = savesOnTap;
+  files = [];
   #baseName;
   #zip = new ZipBuilder();
   #names = new Set();
@@ -147,29 +167,45 @@ export class ZipTarget {
     this.label = 'ZIP download';
   }
 
-  save(name, blob, crc) {
+  async save(name, blob, crc) {
     let finalName = name;
     for (let n = 1; this.#names.has(finalName); n++) finalName = withSuffix(name, n);
     this.#names.add(finalName);
+    // A copy in page memory: Safari may drop a blob made in a worker, but not this.
+    let data = blob;
+    if (savesOnTap) {
+      try {
+        data = new Uint8Array(await blob.arrayBuffer());
+      } catch {
+        throw new Error('the browser lost the finished photo, probably because memory ran low. Try a smaller size or fewer photos');
+      }
+    }
     if (!this.#zip.fits(blob.size)) this.#flush();
-    this.#zip.add(finalName, blob, crc);
-    this.#first ??= { name: finalName, blob };
+    this.#zip.add(finalName, data, crc);
+    this.#first ??= { name: finalName, data, type: blob.type };
     return finalName;
   }
 
   async finish() {
     if (this.#partsSaved === 0 && this.#zip.count === 1) {
-      downloadBlob(this.#first.blob, this.#first.name);
+      const { name, data, type } = this.#first;
+      this.#deliver(name, () => new Blob([data], { type }));
     } else if (this.#zip.count > 0) {
       this.#flush();
     }
     this.#first = null;
   }
 
+  #deliver(name, make) {
+    if (savesOnTap) this.files.push({ name, make });
+    else downloadBlob(make(), name);
+  }
+
   #flush() {
     this.#partsSaved++;
     const suffix = this.#partsSaved > 1 ? `-${this.#partsSaved}` : '';
-    downloadBlob(this.#zip.finish(), `${this.#baseName}${suffix}.zip`);
+    const zip = this.#zip;
+    this.#deliver(`${this.#baseName}${suffix}.zip`, () => zip.finish());
     this.#zip = new ZipBuilder();
   }
 }
