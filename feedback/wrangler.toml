@@ -1,0 +1,19 @@
+name = "photo-enhancer-feedback"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+# Exact origins allowed to post ratings, comma-separated. Set to the GitHub Pages origin.
+ALLOWED_ORIGINS = "https://dat5ngon.github.io"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "photo-enhancer-feedback"
+database_id = "REPLACE_WITH_ID_FROM_wrangler_d1_create"
+
+# Optional: per-IP rate limit (the IP is used for counting only and is never stored).
+[[unsafe.bindings]]
+name = "RATE_LIMITER"
+type = "ratelimit"
+namespace_id = "1001"
+simple = { limit = 30, period = 60 }

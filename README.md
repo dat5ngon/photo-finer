@@ -7,6 +7,8 @@ Browser-only photo enhancer. Photos never leave the device. Plan: `ideas/Client-
 - Phase 1 (core editor): WebGL2 adjustments (exposure, contrast, saturation, sharpen, denoise), live preview, before/after compare.
 - Phase 2 (batch and save): add many photos or a whole folder, apply the same settings to all, process them in parallel Web Workers, and save each result to a chosen folder as it finishes (Chrome, Edge, Opera desktop) or download everything as one ZIP (other browsers).
 - Phase 3 (AI Enhance v1): 2x or 4x upscaling with the Real-ESRGAN compact model through ONNX Runtime Web, on WebGPU when available and WASM otherwise; model version picker with rollback; Service Worker for offline use and model caching.
+- Phase 4 (fine-tuning tools): training, evaluation with the release gate, quantization, packaging and a Colab notebook in `training/`. Smoke-tested on CPU; the first real fine-tune (model v2) needs our photo pairs.
+- Phase 5 (feedback loop, ratings only): Good and Bad buttons on AI results, sent to a Cloudflare Worker in `feedback/`. Off until the Worker is deployed and `site/config.json` names it. Photo uploads wait for Legal review, as the plan says.
 
 ## Run locally
 
@@ -14,7 +16,7 @@ Browser-only photo enhancer. Photos never leave the device. Plan: `ideas/Client-
 python serve.py 8080
 ```
 
-Then open http://localhost:8080. `serve.py` serves `site/` with the right MIME types; Python's plain `http.server` sends `.mjs` as `text/plain` on Windows, which breaks ONNX Runtime.
+Then open http://localhost:8080. `serve.py` serves `site/` with the right MIME types; Python's plain `http.server` sends `.mjs` as `text/plain` on Windows, which breaks ONNX Runtime. Add `--mock-feedback` to turn ratings on against a local stand-in that prints each rating.
 
 ## Layout
 
@@ -28,7 +30,9 @@ Then open http://localhost:8080. `serve.py` serves `site/` with the right MIME t
 - `site/models/`: published model versions and `manifest.json` (see `site/models/README.md`).
 - `site/vendor/`: pinned third-party files (see each folder's `VENDOR.md`).
 - `site/sw.js`: Service Worker. Network first for app files, cache first for versioned vendor and model files, and COOP/COEP headers so WASM can use threads (GitHub Pages cannot set headers).
+- `site/lib/feedback.js`, `site/config.json`: ratings; `feedbackUrl` empty means off.
 - `training/`: model tooling, never published. See `training/README.md`.
+- `feedback/`: the ratings Worker, never published by Pages. See `feedback/README.md`.
 
 ## AI Enhance notes
 

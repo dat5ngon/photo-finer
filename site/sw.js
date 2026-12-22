@@ -17,6 +17,7 @@ const APP_FILES = [
   'shaders/adjust.frag.js',
   'lib/ai.js',
   'lib/crc32.js',
+  'lib/feedback.js',
   'lib/process.js',
   'lib/runner.js',
   'lib/save.js',
@@ -24,6 +25,7 @@ const APP_FILES = [
   'workers/adjust.worker.js',
   'workers/ai.worker.js',
   'models/manifest.json',
+  'config.json',
 ];
 
 self.addEventListener('install', (event) => {

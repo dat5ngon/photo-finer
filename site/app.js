@@ -1,6 +1,7 @@
 import { Renderer, DEFAULT_PARAMS } from './gl/renderer.js';
 import { fitWithin } from './lib/process.js';
 import { createRunner } from './lib/runner.js';
+import { initFeedback, sendRating } from './lib/feedback.js';
 import {
   AiEnhancer,
   chosenVersion,
@@ -54,6 +55,7 @@ const els = {
   aiScale: $('ai-scale'),
   aiVersion: $('ai-version'),
   aiNote: $('ai-note'),
+  feedbackNote: $('feedback-note'),
   saveMode: $('save-mode'),
   folderRow: $('folder-row'),
   folderName: $('folder-name'),
@@ -81,6 +83,7 @@ const state = {
   outputDir: null,
   ai: new AiEnhancer(),
   manifest: null,
+  feedbackOn: false,
 };
 
 function setStatus(message, isError = false) {
@@ -343,7 +346,10 @@ async function processAll() {
 
   setRunning(true);
   state.cancelRequested = false;
-  items.forEach((item) => setItemStatus(item, 'queued'));
+  items.forEach((item) => {
+    setItemStatus(item, 'queued');
+    item.button.parentElement.querySelector('.rate')?.remove();
+  });
   els.progress.max = items.length;
   els.progress.value = 0;
   els.progress.hidden = false;
@@ -354,12 +360,13 @@ async function processAll() {
     state.runner ??= createRunner();
     const runner = await state.runner;
     let where = runner.kind === 'workers' ? plural(runner.size, 'worker') : 'the main thread';
+    let aiInfo = null;
     if (useAi) {
       const version = versionById(els.aiVersion.value);
       setStatus(`Loading AI model ${version.id}...`);
-      const info = await state.ai.load(version);
-      where += ` and AI model ${info.version} on ${backendLabel(info)}`;
-      showAiInfo(info);
+      aiInfo = await state.ai.load(version);
+      where += ` and AI model ${aiInfo.version} on ${backendLabel(aiInfo)}`;
+      showAiInfo(aiInfo);
     }
     const startedAt = performance.now();
     setStatus(`Processing ${plural(items.length, 'photo')} with ${where}...`);
@@ -389,6 +396,7 @@ async function processAll() {
         const name = await target.save(outputName(item.file.name, result.blob.type), result.blob, result.crc);
         setItemStatus(item, 'saved', name);
         saved++;
+        if (aiInfo && state.feedbackOn) addRating(item, { modelVersion: aiInfo.version, backend: aiInfo.backend, scale: aiScale });
         if (result.blob.type !== options.type) {
           notes.add(`this browser cannot encode ${extensionFor(options.type).toUpperCase()}, so it saved ${extensionFor(result.blob.type).toUpperCase()}`);
         }
@@ -437,6 +445,29 @@ async function forEachLimited(items, limit, fn) {
     while (next < items.length) await fn(items[next++]);
   });
   await Promise.all(lanes);
+}
+
+// ---- Ratings ----
+
+/** Adds Good and Bad buttons to a photo's row; one rating per result. */
+function addRating(item, context) {
+  const box = document.createElement('span');
+  box.className = 'rate';
+  const send = async (rating) => {
+    box.replaceChildren('Sending...');
+    const ok = await sendRating({ rating, device: isMobile ? 'mobile' : 'desktop', ...context });
+    box.textContent = ok ? 'Thanks' : 'Not sent';
+  };
+  for (const [rating, label] of [['up', 'Good'], ['down', 'Bad']]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'button small';
+    button.textContent = label;
+    button.setAttribute('aria-label', `Rate the AI result of ${item.file.name} as ${label.toLowerCase()}`);
+    button.addEventListener('click', () => send(rating), { once: true });
+    box.append(button);
+  }
+  item.button.parentElement.append(box);
 }
 
 // ---- AI Enhance ----
@@ -596,6 +627,10 @@ updateFolderUi();
 updateQueueUi();
 updateAiUi();
 initAi();
+initFeedback().then((on) => {
+  state.feedbackOn = on;
+  els.feedbackNote.hidden = !on;
+});
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').catch((e) => setStatus(`Offline support is off: ${errorText(e)}`, true));
 }

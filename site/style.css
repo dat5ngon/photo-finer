@@ -161,6 +161,10 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   cursor: pointer;
 }
 
+.queue-list li { display: flex; align-items: stretch; border-bottom: 1px solid var(--border); }
+.queue-list li .item { border-bottom: 0; flex: 1; min-width: 0; }
+.rate { display: flex; gap: 0.25rem; align-items: center; padding: 0 0.4rem; font-size: 0.75rem; color: var(--muted); }
+.rate button { padding: 0.1rem 0.4rem; font-size: 0.75rem; }
 .item[aria-current="true"] { background: color-mix(in srgb, var(--accent) 15%, transparent); }
 .item .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item .state { flex: 0 0 auto; color: var(--muted); }
