@@ -15,20 +15,33 @@
     <h1>Photo enhancer</h1>
     <p class="tagline">Runs in your browser. Photos never leave this device.</p>
     <label class="button primary">
-      Open photo
-      <input id="file-input" type="file" accept="image/*" hidden>
+      Add photos
+      <input id="file-input" type="file" accept="image/*" multiple hidden>
+    </label>
+    <label class="button">
+      Add folder
+      <input id="folder-input" type="file" webkitdirectory multiple hidden>
     </label>
   </header>
 
   <main>
     <section id="stage" class="stage" aria-label="Photo preview">
       <div id="drop-hint" class="drop-hint">
-        <p>Drop a photo here or use <strong>Open photo</strong>.</p>
+        <p>Drop photos here or use <strong>Add photos</strong>.</p>
+        <p class="hint">The sliders apply to every photo in the list.</p>
       </div>
       <canvas id="preview" hidden></canvas>
     </section>
 
-    <aside class="panel" aria-label="Adjustments">
+    <aside class="panel" aria-label="Photos and adjustments">
+      <section class="queue" aria-label="Photo list">
+        <div class="row queue-head">
+          <h2>Photos <span id="count" class="count">0</span></h2>
+          <button id="clear" type="button" class="button small" disabled>Clear</button>
+        </div>
+        <ul id="queue" class="queue-list"></ul>
+      </section>
+
       <form id="controls" class="controls" autocomplete="off">
         <div class="control">
           <label for="exposure">Exposure <output for="exposure"></output></label>
@@ -70,7 +83,22 @@
             <label for="quality">Quality <output for="quality"></output></label>
             <input id="quality" type="range" min="0.5" max="1" step="0.01" value="0.92">
           </div>
-          <button id="download" type="button" class="button primary" disabled>Download</button>
+          <div class="row">
+            <label for="save-mode">Save to</label>
+            <select id="save-mode">
+              <option value="folder">A folder</option>
+              <option value="zip">ZIP download</option>
+            </select>
+          </div>
+          <div id="folder-row" class="row folder-row">
+            <span id="folder-name" class="folder-name">No folder chosen</span>
+            <button id="choose-folder" type="button" class="button small">Choose</button>
+          </div>
+          <progress id="progress" value="0" max="1" hidden></progress>
+          <div class="row">
+            <button id="process" type="button" class="button primary" disabled>Process photos</button>
+            <button id="cancel" type="button" class="button" hidden>Cancel</button>
+          </div>
         </fieldset>
       </form>
       <p id="status" class="status" role="status" aria-live="polite"></p>

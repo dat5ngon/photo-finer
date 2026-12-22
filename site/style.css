@@ -24,6 +24,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 body {
   margin: 0;
@@ -125,11 +126,61 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .button:disabled { opacity: 0.45; cursor: not-allowed; }
 .button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+.button.small { padding: 0.25rem 0.6rem; font-size: 0.8rem; flex: 0 0 auto; }
+
+.queue { margin-bottom: 1rem; }
+.queue-head { justify-content: space-between; }
+.queue h2 { font-size: 0.95rem; margin: 0; }
+.count { color: var(--muted); font-weight: normal; }
+
+.queue-list {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  max-height: 28vh;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.queue-list:empty { display: none; }
+
+.item {
+  display: flex;
+  width: 100%;
+  gap: 0.5rem;
+  justify-content: space-between;
+  padding: 0.3rem 0.5rem;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 0.8rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.item[aria-current="true"] { background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.item .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .state { flex: 0 0 auto; color: var(--muted); }
+[data-status="working"] .state, [data-status="saving"] .state { color: var(--accent); }
+[data-status="saved"] .state { color: #16a34a; }
+[data-status="failed"] .state { color: #dc2626; }
+
+.folder-row { justify-content: space-between; }
+.folder-name { font-size: 0.8rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+progress { width: 100%; }
+
 .status { min-height: 1.25rem; font-size: 0.8rem; color: var(--muted); }
 .status.error { color: #dc2626; }
 
 @media (max-width: 760px) {
   main { grid-template-columns: 1fr; }
   .panel { border-left: 0; border-top: 1px solid var(--border); }
+  header { gap: 0.5rem; }
+  h1 { flex: 1; }
+  .tagline { flex-basis: 100%; order: 3; }
+  .stage { min-height: 35vh; }
   .stage canvas { max-height: 55vh; }
 }

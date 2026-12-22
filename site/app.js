@@ -1,37 +1,68 @@
 import { Renderer, DEFAULT_PARAMS } from './gl/renderer.js';
+import { fitWithin } from './lib/process.js';
+import { createRunner } from './lib/runner.js';
+import {
+  canPickFolder,
+  ensureWriteAccess,
+  extensionFor,
+  FolderTarget,
+  loadOutputFolder,
+  outputName,
+  pickOutputFolder,
+  ZipTarget,
+} from './lib/save.js';
 
 const MAX_FILE_BYTES = 200 * 1024 * 1024;
+const MAX_FILES = 500;
 const MAX_PREVIEW_EDGE = 2048;
-// iOS Safari refuses canvases above about 16.7 MP; used only as a retry when a full-size export fails.
-const SAFE_CANVAS_AREA = 16_777_216;
-const EXTENSIONS = { 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/png': 'png' };
+const STATUS_LABELS = {
+  queued: 'Queued',
+  working: 'Working',
+  saving: 'Saving',
+  saved: 'Saved',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+};
 
 const $ = (id) => document.getElementById(id);
 const els = {
   fileInput: $('file-input'),
+  folderInput: $('folder-input'),
   stage: $('stage'),
   dropHint: $('drop-hint'),
   preview: $('preview'),
+  queue: $('queue'),
+  count: $('count'),
+  clear: $('clear'),
   controls: $('controls'),
   compare: $('compare'),
   reset: $('reset'),
   format: $('format'),
   quality: $('quality'),
-  download: $('download'),
+  saveMode: $('save-mode'),
+  folderRow: $('folder-row'),
+  folderName: $('folder-name'),
+  chooseFolder: $('choose-folder'),
+  progress: $('progress'),
+  process: $('process'),
+  cancel: $('cancel'),
   status: $('status'),
 };
 const sliders = Object.keys(DEFAULT_PARAMS).map((name) => $(name));
 
 const state = {
-  file: null,
-  width: 0,
-  height: 0,
+  /** @type {{ file: File, status: string, button: HTMLButtonElement, stateEl: HTMLElement }[]} */
+  items: [],
+  selected: null,
   previewBitmap: null,
+  previewToken: 0,
   renderer: null,
   params: { ...DEFAULT_PARAMS },
   bypass: false,
   frame: 0,
-  exporting: false,
+  running: false,
+  runner: null,
+  outputDir: null,
 };
 
 function setStatus(message, isError = false) {
@@ -41,6 +72,10 @@ function setStatus(message, isError = false) {
 
 function errorText(e) {
   return e instanceof Error ? e.message : String(e);
+}
+
+function plural(n, word) {
+  return `${n} ${word}${n === 1 ? '' : 's'}`;
 }
 
 function scheduleRender() {
@@ -68,34 +103,121 @@ function resetSlider(slider) {
   slider.value = String(DEFAULT_PARAMS[slider.id]);
 }
 
-function fitWithin(width, height, maxWidth, maxHeight) {
-  const scale = Math.min(1, maxWidth / width, maxHeight / height);
-  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), scale };
-}
-
 function getRenderer() {
   if (!state.renderer) state.renderer = new Renderer(els.preview);
   return state.renderer;
 }
 
-async function loadFile(file) {
-  if (!file) return;
-  if (!file.type.startsWith('image/')) {
-    setStatus(`${file.name} is not an image.`, true);
-    return;
-  }
-  if (file.size > MAX_FILE_BYTES) {
-    setStatus(`${file.name} is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB.`, true);
-    return;
+// ---- Photo list ----
+
+function fileKey(file) {
+  return `${file.webkitRelativePath || file.name}|${file.size}|${file.lastModified}`;
+}
+
+function setItemStatus(item, status, detail = '') {
+  item.status = status;
+  item.button.parentElement.dataset.status = status;
+  item.stateEl.textContent = STATUS_LABELS[status];
+  item.button.title = detail ? `${item.file.name}: ${detail}` : item.file.name;
+}
+
+function updateQueueUi() {
+  const n = state.items.length;
+  els.count.textContent = String(n);
+  els.process.textContent = n ? `Process ${plural(n, 'photo')}` : 'Process photos';
+  els.process.disabled = state.running || n === 0;
+  els.clear.disabled = state.running || n === 0;
+  els.fileInput.disabled = state.running;
+  els.folderInput.disabled = state.running;
+}
+
+function addFiles(fileList) {
+  if (state.running) return;
+  const known = new Set(state.items.map((item) => fileKey(item.file)));
+  let added = 0;
+  let notImages = 0;
+  let tooLarge = 0;
+  let overLimit = 0;
+
+  for (const file of fileList) {
+    if (!file.type.startsWith('image/')) {
+      notImages++;
+      continue;
+    }
+    if (file.size > MAX_FILE_BYTES) {
+      tooLarge++;
+      continue;
+    }
+    if (known.has(fileKey(file))) continue;
+    if (state.items.length >= MAX_FILES) {
+      overLimit++;
+      continue;
+    }
+    known.add(fileKey(file));
+
+    const li = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'item';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = file.webkitRelativePath || file.name;
+    const stateEl = document.createElement('span');
+    stateEl.className = 'state';
+    button.append(name, stateEl);
+    li.append(button);
+    els.queue.append(li);
+
+    const item = { file, status: 'queued', button, stateEl };
+    button.addEventListener('click', () => selectItem(item));
+    setItemStatus(item, 'queued');
+    state.items.push(item);
+    added++;
   }
 
-  setStatus(`Opening ${file.name}...`);
+  updateQueueUi();
+  if (!state.selected && state.items.length) selectItem(state.items[0], { quiet: true });
+
+  const skipped = [];
+  if (notImages) skipped.push(`${plural(notImages, 'file')} not an image`);
+  if (tooLarge) skipped.push(`${plural(tooLarge, 'file')} over ${MAX_FILE_BYTES / 1024 / 1024} MB`);
+  if (overLimit) skipped.push(`${overLimit} over the ${MAX_FILES}-photo limit`);
+  const message = `Added ${plural(added, 'photo')}${skipped.length ? `; skipped ${skipped.join(', ')}` : ''}.`;
+  setStatus(message, added === 0 && skipped.length > 0);
+}
+
+function clearItems() {
+  if (state.running) return;
+  state.items = [];
+  state.selected = null;
+  state.previewToken++;
+  state.previewBitmap?.close();
+  state.previewBitmap = null;
+  els.queue.replaceChildren();
+  els.preview.hidden = true;
+  els.dropHint.hidden = false;
+  els.compare.disabled = true;
+  els.reset.disabled = true;
+  els.progress.hidden = true;
+  updateQueueUi();
+  setStatus('');
+}
+
+/** @param {{ quiet?: boolean }} [opts] quiet keeps the current status message */
+function selectItem(item, { quiet = false } = {}) {
+  if (state.selected) state.selected.button.removeAttribute('aria-current');
+  state.selected = item;
+  item.button.setAttribute('aria-current', 'true');
+  showPreview(item.file, quiet);
+}
+
+async function showPreview(file, quiet) {
+  const token = ++state.previewToken;
   let full;
   try {
-    // Browsers apply the EXIF orientation by default.
     full = await createImageBitmap(file);
   } catch (e) {
-    setStatus(`Could not decode ${file.name}: ${errorText(e)}. HEIC and RAW files are not supported.`, true);
+    if (token === state.previewToken) setStatus(`Cannot preview ${file.name}: ${errorText(e)}`, true);
     return;
   }
 
@@ -111,102 +233,151 @@ async function loadFile(file) {
       Math.min(limit, Math.max(320, box.height * dpr)),
     );
     const preview = await createImageBitmap(full, { resizeWidth: size.width, resizeHeight: size.height, resizeQuality: 'high' });
+    if (token !== state.previewToken) {
+      preview.close();
+      return;
+    }
 
     state.previewBitmap?.close();
     state.previewBitmap = preview;
-    state.file = file;
-    state.width = full.width;
-    state.height = full.height;
-
     renderer.setImage(preview);
     els.preview.hidden = false;
     els.dropHint.hidden = true;
-    for (const button of [els.compare, els.reset, els.download]) button.disabled = false;
+    els.compare.disabled = false;
+    els.reset.disabled = false;
     scheduleRender();
-    setStatus(`${file.name}: ${full.width} x ${full.height} (${((full.width * full.height) / 1e6).toFixed(1)} MP)`);
+    if (!state.running && !quiet) {
+      setStatus(`${file.name}: ${full.width} x ${full.height} (${((full.width * full.height) / 1e6).toFixed(1)} MP)`);
+    }
   } catch (e) {
-    setStatus(`Could not show ${file.name}: ${errorText(e)}`, true);
+    if (token === state.previewToken) setStatus(`Cannot preview ${file.name}: ${errorText(e)}`, true);
   } finally {
     full.close();
   }
 }
 
-function canvasToBlob(canvas, type, quality) {
-  return new Promise((resolve) => canvas.toBlob(resolve, type, quality));
+// ---- Output folder ----
+
+function updateFolderUi() {
+  const useFolder = els.saveMode.value === 'folder';
+  els.folderRow.hidden = !useFolder;
+  els.folderName.textContent = state.outputDir ? state.outputDir.name : 'No folder chosen';
 }
 
-/** Renders the full image in a separate canvas and encodes it; returns null when the browser cannot hold that size. */
-async function renderFullSize(maxEdge, maxArea, type, quality) {
-  let { width, height } = fitWithin(state.width, state.height, maxEdge, maxEdge);
-  if (width * height > maxArea) {
-    const k = Math.sqrt(maxArea / (width * height));
-    width = Math.floor(width * k);
-    height = Math.floor(height * k);
-  }
-  const resized = width !== state.width || height !== state.height;
-  const bitmap = await createImageBitmap(state.file, resized ? { resizeWidth: width, resizeHeight: height, resizeQuality: 'high' } : undefined);
-  const canvas = document.createElement('canvas');
-  let renderer;
+async function chooseFolder() {
   try {
-    renderer = new Renderer(canvas, { preserveDrawingBuffer: true });
-    renderer.setImage(bitmap);
-    renderer.render(state.params);
-    const blob = await canvasToBlob(canvas, type, quality);
-    return blob ? { blob, width, height, resized } : null;
-  } catch {
-    return null;
-  } finally {
-    renderer?.dispose();
-    bitmap.close();
-    canvas.width = 0;
-    canvas.height = 0;
-  }
-}
-
-function outputName(originalName, type) {
-  const base = originalName.replace(/\.[^.]+$/, '').replace(/[^\w.-]+/g, '_').slice(0, 100) || 'photo';
-  return `${base}-enhanced.${EXTENSIONS[type] ?? 'img'}`;
-}
-
-function saveBlob(blob, name) {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = name;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30_000);
-}
-
-async function exportImage() {
-  if (!state.file || state.exporting) return;
-  state.exporting = true;
-  els.download.disabled = true;
-  const type = els.format.value;
-  const quality = Number(els.quality.value);
-  setStatus('Rendering full resolution...');
-
-  try {
-    const maxEdge = getRenderer().maxTextureSize;
-    let result = await renderFullSize(maxEdge, Infinity, type, quality);
-    if (!result) result = await renderFullSize(maxEdge, SAFE_CANVAS_AREA, type, quality);
-    if (!result) throw new Error('the browser ran out of canvas memory');
-
-    const notes = [];
-    if (result.resized) notes.push(`downscaled to ${result.width} x ${result.height} to fit this device's limits`);
-    if (result.blob.type !== type) notes.push(`this browser cannot encode ${EXTENSIONS[type].toUpperCase()}, saved as ${EXTENSIONS[result.blob.type]?.toUpperCase() ?? result.blob.type}`);
-
-    saveBlob(result.blob, outputName(state.file.name, result.blob.type));
-    const kb = result.blob.size / 1024;
-    const size = kb < 1024 ? `${Math.round(kb)} KB` : `${(kb / 1024).toFixed(1)} MB`;
-    setStatus(`Saved ${size}${notes.length ? `; ${notes.join('; ')}` : ''}.`);
+    state.outputDir = await pickOutputFolder();
+    updateFolderUi();
+    return true;
   } catch (e) {
-    setStatus(`Export failed: ${errorText(e)}`, true);
-  } finally {
-    state.exporting = false;
-    els.download.disabled = false;
+    if (e?.name !== 'AbortError') setStatus(`Cannot use that folder: ${errorText(e)}`, true);
+    return false;
   }
+}
+
+/** Must run straight from the click: the folder picker and permission prompt need a user gesture. */
+async function openTarget() {
+  if (els.saveMode.value !== 'folder') return new ZipTarget('enhanced-photos');
+  if (!state.outputDir && !(await chooseFolder())) return null;
+  if (!(await ensureWriteAccess(state.outputDir))) {
+    setStatus('No permission to save in that folder. Choose it again or save as ZIP.', true);
+    return null;
+  }
+  return new FolderTarget(state.outputDir);
+}
+
+// ---- Batch processing ----
+
+function setRunning(running) {
+  state.running = running;
+  els.cancel.hidden = !running;
+  els.cancel.disabled = false;
+  els.saveMode.disabled = running;
+  els.chooseFolder.disabled = running;
+  els.format.disabled = running;
+  els.quality.disabled = running;
+  updateQueueUi();
+}
+
+async function processAll() {
+  if (state.running || !state.items.length) return;
+  let target;
+  try {
+    target = await openTarget();
+  } catch (e) {
+    setStatus(`Cannot save: ${errorText(e)}`, true);
+    return;
+  }
+  if (!target) return;
+
+  const items = [...state.items];
+  const params = { ...state.params };
+  const options = { type: els.format.value, quality: Number(els.quality.value) };
+  const notes = new Set();
+  let done = 0;
+  let saved = 0;
+  let failed = 0;
+  let cancelled = 0;
+
+  setRunning(true);
+  items.forEach((item) => setItemStatus(item, 'queued'));
+  els.progress.max = items.length;
+  els.progress.value = 0;
+  els.progress.hidden = false;
+
+  try {
+    state.runner ??= createRunner();
+    const runner = await state.runner;
+    const startedAt = performance.now();
+    setStatus(`Processing ${plural(items.length, 'photo')} on ${runner.kind === 'workers' ? plural(runner.size, 'worker') : 'the main thread'}...`);
+
+    await Promise.all(
+      items.map(async (item) => {
+        try {
+          const result = await runner.run({ file: item.file, params, options }, () => setItemStatus(item, 'working'));
+          setItemStatus(item, 'saving');
+          const name = await target.save(outputName(item.file.name, result.blob.type), result.blob, result.crc);
+          setItemStatus(item, 'saved', name);
+          saved++;
+          if (result.resized) notes.add("some photos were downscaled to fit this device's limits");
+          if (result.blob.type !== options.type) {
+            notes.add(`this browser cannot encode ${extensionFor(options.type).toUpperCase()}, so it saved ${extensionFor(result.blob.type).toUpperCase()}`);
+          }
+        } catch (e) {
+          if (e?.name === 'CancelError') {
+            cancelled++;
+            setItemStatus(item, 'cancelled');
+          } else {
+            failed++;
+            setItemStatus(item, 'failed', errorText(e));
+          }
+        } finally {
+          done++;
+          els.progress.value = done;
+          if (!cancelled) setStatus(`Processed ${done} of ${items.length}...`);
+        }
+      }),
+    );
+
+    await target.finish();
+    const seconds = ((performance.now() - startedAt) / 1000).toFixed(1);
+    const parts = [`Saved ${saved} of ${items.length} to ${target.label} in ${seconds} s`];
+    if (failed) parts.push(`${failed} failed (hover a photo for the reason)`);
+    if (cancelled) parts.push(`${cancelled} cancelled`);
+    parts.push(...notes);
+    setStatus(`${parts.join('; ')}.`, failed > 0);
+  } catch (e) {
+    setStatus(`Processing stopped: ${errorText(e)}`, true);
+  } finally {
+    setRunning(false);
+  }
+}
+
+async function cancelAll() {
+  if (!state.running || !state.runner) return;
+  els.cancel.disabled = true;
+  (await state.runner).cancel();
+  setStatus('Cancelling: photos already in progress will finish and save.');
 }
 
 function setBypass(on) {
@@ -215,15 +386,14 @@ function setBypass(on) {
   scheduleRender();
 }
 
-// Sliders
+// ---- Events ----
+
 els.controls.addEventListener('input', (event) => {
-  if (event.target === els.quality) {
-    updateOutputs();
-    return;
+  if (sliders.includes(event.target)) {
+    readParams();
+    scheduleRender();
   }
-  readParams();
   updateOutputs();
-  scheduleRender();
 });
 for (const slider of sliders) {
   slider.addEventListener('dblclick', () => {
@@ -259,13 +429,18 @@ els.compare.addEventListener('keydown', (event) => {
 els.compare.addEventListener('keyup', () => setBypass(false));
 els.compare.addEventListener('blur', () => setBypass(false));
 
-els.download.addEventListener('click', exportImage);
+els.saveMode.addEventListener('change', updateFolderUi);
+els.chooseFolder.addEventListener('click', chooseFolder);
+els.process.addEventListener('click', processAll);
+els.cancel.addEventListener('click', cancelAll);
+els.clear.addEventListener('click', clearItems);
 
-// File input and drag and drop
-els.fileInput.addEventListener('change', () => {
-  loadFile(els.fileInput.files?.[0]);
-  els.fileInput.value = '';
-});
+for (const input of [els.fileInput, els.folderInput]) {
+  input.addEventListener('change', () => {
+    addFiles(input.files ?? []);
+    input.value = '';
+  });
+}
 els.stage.addEventListener('dragover', (event) => {
   event.preventDefault();
   els.stage.classList.add('dragging');
@@ -274,7 +449,7 @@ els.stage.addEventListener('dragleave', () => els.stage.classList.remove('draggi
 els.stage.addEventListener('drop', (event) => {
   event.preventDefault();
   els.stage.classList.remove('dragging');
-  loadFile(event.dataTransfer?.files?.[0]);
+  addFiles(event.dataTransfer?.files ?? []);
 });
 
 // GPU context loss (driver reset, too many contexts): wait for restore, then redraw.
@@ -288,14 +463,27 @@ els.preview.addEventListener('webglcontextrestored', () => {
     scheduleRender();
     setStatus('Graphics context restored.');
   } catch (e) {
-    setStatus(`Could not restore graphics: ${errorText(e)}`, true);
+    setStatus(`Cannot restore graphics: ${errorText(e)}`, true);
   }
 });
 
+// ---- Start ----
+
+if (!canPickFolder) {
+  els.saveMode.querySelector('option[value="folder"]').remove();
+  els.saveMode.value = 'zip';
+}
 updateOutputs();
+updateFolderUi();
+updateQueueUi();
+loadOutputFolder().then((dir) => {
+  state.outputDir = dir;
+  updateFolderUi();
+});
 try {
   getRenderer();
 } catch (e) {
   setStatus(errorText(e), true);
   els.fileInput.disabled = true;
+  els.folderInput.disabled = true;
 }
