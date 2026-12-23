@@ -1,5 +1,6 @@
 import vertexSource from '../shaders/fullscreen.vert.js';
 import fragmentSource from '../shaders/adjust.frag.js';
+import { placeInFrame } from '../lib/frame.js';
 
 export const DEFAULT_PARAMS = Object.freeze({
   exposure: 0,
@@ -22,6 +23,9 @@ export class Renderer {
     this.options = options;
     this.source = null;
     this.view = null;
+    this.frame = null;
+    /** The photo's place on the canvas, see placeInFrame. */
+    this.place = null;
     this.#init();
   }
 
@@ -51,15 +55,29 @@ export class Renderer {
   /** Shows only this part of the image, in image pixels, one per canvas pixel. */
   setView(view) {
     this.view = view;
-    if (this.canvas.width !== view.w) this.canvas.width = view.w;
-    if (this.canvas.height !== view.h) this.canvas.height = view.h;
-    this.gl.viewport(0, 0, view.w, view.h);
+    this.place = placeInFrame(view.w, view.h, this.frame);
+    const { width, height } = this.place;
+    if (this.canvas.width !== width) this.canvas.width = width;
+    if (this.canvas.height !== height) this.canvas.height = height;
+  }
+
+  /** @param {import('../lib/frame.js').Frame | null} frame drawn around the current view */
+  setFrame(frame) {
+    this.frame = frame;
+    if (this.source) this.setView(this.view);
   }
 
   /** @param {typeof DEFAULT_PARAMS} params @param {boolean} [bypass] draw the untouched image */
   render(params, bypass = false) {
-    const { gl, loc, source, view } = this;
+    const { gl, loc, source, view, place } = this;
     if (!source || gl.isContextLost()) return;
+    if (place.color) {
+      const [r, g, b] = [1, 3, 5].map((i) => parseInt(place.color.slice(i, i + 2), 16) / 255);
+      gl.clearColor(r, g, b, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+    // GL counts rows from the bottom.
+    gl.viewport(place.x, place.height - place.y - view.h, view.w, view.h);
     gl.useProgram(this.program);
     gl.bindVertexArray(this.vao);
     gl.activeTexture(gl.TEXTURE0);

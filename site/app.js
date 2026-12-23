@@ -1,5 +1,8 @@
 import { Renderer, DEFAULT_PARAMS } from './gl/renderer.js';
 import { decode, fitWithin } from './lib/process.js';
+import { autoParams, withoutDetail } from './lib/auto.js';
+import { hasWidths } from './lib/frame.js';
+import { findStyle, loadStyles, MAX_STYLES, putStyle, sameParams, storeStyles } from './lib/styles.js';
 import { dropThumbnails, lazyThumbnail } from './lib/thumbs.js';
 import { inputSize, tileCount } from './lib/tile.js';
 import { visibleArea } from './lib/view.js';
@@ -118,6 +121,17 @@ const els = {
   showFailed: $('show-failed'),
   undoClear: $('undo-clear'),
   scopeNote: $('scope-note'),
+  auto: $('auto'),
+  styleList: $('style-list'),
+  saveStyle: $('save-style'),
+  deleteStyle: $('delete-style'),
+  styleDialog: $('style-dialog'),
+  styleForm: $('style-form'),
+  styleName: $('style-name'),
+  styleHint: $('style-hint'),
+  styleCancel: $('style-cancel'),
+  frame: $('frame'),
+  frameWidth: $('frame-width'),
   panel: $('panel'),
   tabs: $('tabs'),
 };
@@ -133,6 +147,11 @@ const state = {
   previewToken: 0,
   renderer: null,
   params: { ...DEFAULT_PARAMS },
+  /** Auto: every photo gets its own values, and the sliders show the selected photo's. */
+  auto: false,
+  styles: loadStyles(DEFAULT_PARAMS),
+  /** The style applied last, offered again when saving. */
+  lastStyle: '',
   bypass: false,
   frame: 0,
   running: false,
@@ -192,6 +211,151 @@ function resetSlider(slider) {
   slider.value = String(DEFAULT_PARAMS[slider.id]);
 }
 
+/** Call after the sliders were set by code. */
+function slidersChanged() {
+  readParams();
+  updateOutputs();
+  updateOverlap();
+  updateStyles();
+  scheduleRender();
+  refreshSaved();
+}
+
+function showParams(params) {
+  for (const slider of sliders) slider.value = String(params[slider.id]);
+  slidersChanged();
+}
+
+// ---- Auto, saved styles and frame ----
+
+function aiOn() {
+  return aiChoice() !== 'off' && Boolean(state.manifest);
+}
+
+/** What a run applies: the slider values, or the order to measure each photo. */
+function jobParams() {
+  return state.auto ? { auto: aiOn() ? 'tone' : 'all' } : { ...state.params };
+}
+
+/** Shows the selected photo's Auto values once it is measured. */
+function showAuto() {
+  const values = state.auto && state.selected?.auto;
+  if (values) showParams(aiOn() ? withoutDetail(values) : values);
+}
+
+function startAuto() {
+  state.auto = true;
+  state.lastStyle = '';
+  showAuto();
+  updateStyles();
+  refreshSaved();
+}
+
+/** Moving a slider keeps the values on screen, for all photos. */
+function leaveAuto() {
+  if (!state.auto) return;
+  state.auto = false;
+  if (state.items.length > 1 && !state.running) setStatus(`Auto is off: these values now apply to all ${state.items.length} photos.`);
+}
+
+function updateStyles() {
+  els.auto.setAttribute('aria-pressed', String(state.auto));
+  let active = null;
+  state.styles.forEach((style, index) => {
+    const on = !state.auto && sameParams(style.params, state.params);
+    if (on) active ??= style;
+    els.styleList.children[index].setAttribute('aria-pressed', String(on));
+  });
+  els.saveStyle.disabled = sameParams(DEFAULT_PARAMS, state.params);
+  els.deleteStyle.hidden = !active;
+  els.deleteStyle.textContent = active ? `Delete style "${active.name}"` : '';
+  els.deleteStyle.dataset.name = active?.name ?? '';
+  updateScopeNote();
+}
+
+function listStyles() {
+  els.styleList.replaceChildren(
+    ...state.styles.map((style) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'chip';
+      chip.textContent = style.name;
+      chip.addEventListener('click', () => {
+        state.auto = false;
+        state.lastStyle = style.name;
+        showParams(style.params);
+      });
+      return chip;
+    }),
+  );
+  updateStyles();
+}
+
+/** Reads the stored list again first, as another tab may have changed it. */
+function changeStyles(change) {
+  try {
+    const styles = change(loadStyles(DEFAULT_PARAMS));
+    storeStyles(styles);
+    state.styles = styles;
+  } catch (e) {
+    setStatus(`Cannot save styles in this browser: ${errorText(e)}`, true);
+    return false;
+  }
+  listStyles();
+  return true;
+}
+
+function updateStyleHint() {
+  const old = findStyle(state.styles, els.styleName.value);
+  els.styleHint.textContent = old ? `Replaces your style "${old.name}".` : 'Keeps the five slider values shown now, on this device only.';
+}
+
+function openStyleDialog() {
+  els.styleName.value = state.lastStyle;
+  updateStyleHint();
+  els.styleDialog.showModal();
+  els.styleName.select();
+}
+
+function saveStyle(event) {
+  const name = els.styleName.value.trim();
+  if (!name) {
+    event.preventDefault();
+    els.styleHint.textContent = 'Type a name first.';
+    return;
+  }
+  if (state.styles.length >= MAX_STYLES && !findStyle(state.styles, name)) {
+    event.preventDefault();
+    els.styleHint.textContent = `You have ${MAX_STYLES} styles, the most that fit. Delete one first.`;
+    return;
+  }
+  if (!changeStyles((styles) => putStyle(styles, name, state.params))) return;
+  state.lastStyle = name;
+  setStatus(`Saved style "${name}".`);
+}
+
+function deleteStyle() {
+  const { name } = els.deleteStyle.dataset;
+  if (!window.confirm(`Delete the style "${name}"?`)) return;
+  if (!changeStyles((styles) => styles.filter((style) => style !== findStyle(styles, name)))) return;
+  state.lastStyle = '';
+  setStatus(`Deleted style "${name}".`);
+  els.auto.focus();
+}
+
+/** The chosen frame, or null. */
+function frameSettings() {
+  return els.frame.value === 'none' ? null : { kind: els.frame.value, width: els.frameWidth.value };
+}
+
+function updateFrame() {
+  els.frameWidth.hidden = !hasWidths(els.frame.value);
+  if (state.renderer?.source && !state.zoom) {
+    state.renderer.setFrame(frameSettings());
+    scheduleRender();
+  }
+}
+
 function getRenderer() {
   if (!state.renderer) state.renderer = new Renderer(els.preview);
   return state.renderer;
@@ -219,7 +383,7 @@ function settingsKey() {
     const { mode, scale, strength, version } = aiSettings();
     ai = { mode, scale, strength, version: version.id };
   }
-  return JSON.stringify({ params: state.params, type: els.format.value, quality: els.quality.value, ai });
+  return JSON.stringify({ params: jobParams(), frame: frameSettings(), type: els.format.value, quality: els.quality.value, ai });
 }
 
 /** Switches photos between Saved and Changed as the settings move away from, or back to, what was saved. */
@@ -265,9 +429,14 @@ function updateQueueUi() {
   els.addPhotos.disabled = busy || !state.renderer;
   els.addFolder.disabled = busy || !state.renderer;
   document.body.classList.toggle('has-photos', n > 0);
-  els.scopeNote.hidden = n < 2;
-  els.scopeNote.textContent = `These settings apply to all ${n} photos.`;
+  updateScopeNote();
   updateAiUi();
+}
+
+function updateScopeNote() {
+  const n = state.items.length;
+  els.scopeNote.hidden = n < 2;
+  els.scopeNote.textContent = state.auto ? `Auto gives each of the ${n} photos its own values.` : `These settings apply to all ${n} photos.`;
 }
 
 function addFiles(fileList) {
@@ -320,7 +489,7 @@ function addFiles(fileList) {
     els.queue.append(li);
     lazyThumbnail(thumb, file);
 
-    const item = { file, status: 'queued', button, stateEl, reasonEl, removeButton, thumb, savedKey: '', savedName: '' };
+    const item = { file, status: 'queued', button, stateEl, reasonEl, removeButton, thumb, savedKey: '', savedName: '', auto: null };
     button.addEventListener('click', () => selectItem(item));
     removeButton.addEventListener('click', () => removeItem(item));
     setItemStatus(item, 'queued');
@@ -411,10 +580,11 @@ function selectItem(item, { quiet = false } = {}) {
   state.selected = item;
   state.tryPoint = { x: 0.5, y: 0.5 };
   item.button.setAttribute('aria-current', 'true');
-  showPreview(item.file, quiet);
+  showPreview(item, quiet);
 }
 
-async function showPreview(file, quiet) {
+async function showPreview(item, quiet) {
+  const { file } = item;
   const token = ++state.previewToken;
   let full;
   try {
@@ -449,6 +619,9 @@ async function showPreview(file, quiet) {
     state.previewBitmap?.close();
     state.previewBitmap = preview;
     renderer.setImage(preview);
+    renderer.setFrame(frameSettings());
+    item.auto ??= autoParams(full, () => document.createElement('canvas'));
+    showAuto();
     els.preview.setAttribute('aria-label', `Preview of ${file.name}`);
     els.zoom.hidden = false;
     els.preview.hidden = false;
@@ -483,6 +656,7 @@ function zoomOut() {
   if (!state.zoom) return;
   endZoom();
   state.renderer.setImage(state.previewBitmap);
+  state.renderer.setFrame(frameSettings());
   scheduleRender();
 }
 
@@ -511,6 +685,7 @@ async function zoomIn(point) {
       return;
     }
     state.zoom = { image, area: null };
+    state.renderer.setFrame(null);
     state.renderer.setImage(image);
     showArea(point.x * image.width, point.y * image.height);
     if (state.renderer.gl.getError()) {
@@ -536,7 +711,12 @@ function photoPoint(event) {
   const box = els.preview.getBoundingClientRect();
   const x = (event.clientX - box.left) / box.width;
   const y = (event.clientY - box.top) / box.height;
-  if (!state.zoom) return { x, y };
+  if (!state.zoom) {
+    // Clicks on the frame count as the nearest edge of the photo.
+    const { place, view } = state.renderer;
+    const inside = (v) => Math.min(1, Math.max(0, v));
+    return { x: inside((x * place.width - place.x) / view.w), y: inside((y * place.height - place.y) / view.h) };
+  }
   const { image, area } = state.zoom;
   return { x: (area.x + x * area.w) / image.width, y: (area.y + y * area.h) / image.height };
 }
@@ -671,15 +851,18 @@ async function offerResume() {
 /** Puts the interrupted run's photos and settings back, then carries on. */
 async function resumeRun() {
   const { job } = state;
-  const { params, format, quality, ai } = job.settings;
+  const { params, format, quality, frame, ai } = job.settings;
   if (!state.manifest) {
     setStatus('The AI model list is still loading. Try again in a moment.', true);
     return;
   }
   if (state.items.length) clearItems();
   forgetCleared();
-  for (const slider of sliders) slider.value = String(params[slider.id]);
-  readParams();
+  state.auto = Boolean(params.auto);
+  if (!state.auto) showParams(params);
+  els.frame.value = frame?.kind ?? 'none';
+  if (frame) els.frameWidth.value = frame.width;
+  updateFrame();
   els.format.value = format;
   els.quality.value = quality;
   const [choice, level] = ai.mode.split('-');
@@ -689,6 +872,7 @@ async function resumeRun() {
   els.aiStrength.value = String(Math.round(ai.strength * 100));
   els.aiVersion.value = versionById(ai.versionId).id;
   updateOutputs();
+  updateStyles();
   addFiles(job.photos.map(({ file }) => file));
   for (const item of state.items) item.jobIndex = job.photos.find(({ file }) => file === item.file).index;
   setJob(null);
@@ -747,8 +931,8 @@ async function processAll({ resume = false } = {}) {
   }
   if (!target) return;
 
-  const params = { ...state.params };
-  const options = { type: els.format.value, quality: Number(els.quality.value) };
+  const params = jobParams();
+  const options = { type: els.format.value, quality: Number(els.quality.value), frame: frameSettings() };
   const useAi = aiChoice() !== 'off' && Boolean(state.manifest);
   const ai = useAi ? aiSettings() : null;
   const notes = new Set();
@@ -798,7 +982,7 @@ async function processAll({ resume = false } = {}) {
           item.jobIndex = index;
         });
         setStatus('Preparing...');
-        const settings = { params, format: options.type, quality: els.quality.value, ai: { mode: ai.mode, scale: ai.scale, strength: ai.strength, versionId: ai.version.id } };
+        const settings = { params, format: options.type, quality: els.quality.value, frame: options.frame, ai: { mode: ai.mode, scale: ai.scale, strength: ai.strength, versionId: ai.version.id } };
         // Without room to store the photos the run still works; it just cannot continue after a reload.
         await saveJob(settings, items.map((item) => item.file)).catch(() => dropJob());
       }
@@ -1032,7 +1216,7 @@ async function tryAi(at) {
   const { zoom } = state;
   const point = at ?? (zoom ? { x: (zoom.area.x + zoom.area.w / 2) / zoom.image.width, y: (zoom.area.y + zoom.area.h / 2) / zoom.image.height } : state.tryPoint);
   const ai = aiSettings();
-  const params = { ...state.params };
+  const params = jobParams();
   state.trying = true;
   updateQueueUi();
   let before;
@@ -1096,6 +1280,7 @@ async function initAi() {
   );
   els.aiVersion.value = chosen.id;
   updateAiUi();
+  showAuto();
   prefetchNewVersion(state.manifest);
 }
 
@@ -1109,32 +1294,28 @@ function setBypass(on) {
 
 els.controls.addEventListener('input', (event) => {
   if (sliders.includes(event.target)) {
-    readParams();
-    scheduleRender();
+    leaveAuto();
+    slidersChanged();
+    return;
   }
   updateOutputs();
-  updateOverlap();
   refreshSaved();
 });
 for (const slider of sliders) {
   slider.addEventListener('dblclick', () => {
+    leaveAuto();
     resetSlider(slider);
-    readParams();
-    updateOutputs();
-    updateOverlap();
-    scheduleRender();
-    refreshSaved();
+    slidersChanged();
   });
 }
 els.controls.addEventListener('submit', (event) => event.preventDefault());
 
 els.reset.addEventListener('click', () => {
-  sliders.forEach(resetSlider);
-  readParams();
-  updateOutputs();
-  updateOverlap();
-  scheduleRender();
-  refreshSaved();
+  state.auto = false;
+  state.lastStyle = '';
+  els.frame.value = 'none';
+  updateFrame();
+  showParams(DEFAULT_PARAMS);
 });
 
 // Before/after: hold with pointer, or hold Space/Enter while the button has focus.
@@ -1157,14 +1338,19 @@ els.compare.addEventListener('blur', () => setBypass(false));
 els.saveMode.addEventListener('change', updateFolderUi);
 els.aiOverlapFix.addEventListener('click', () => {
   resetSlider($(AI_OVERLAPS[aiChoice()].slider));
-  readParams();
-  updateOutputs();
-  updateOverlap();
-  scheduleRender();
-  refreshSaved();
+  slidersChanged();
   els.aiChoices.find((radio) => radio.checked).focus();
 });
 for (const control of [...els.aiChoices, els.aiLevel, els.aiScale]) control.addEventListener('change', updateAiUi);
+// Auto leaves Sharpen and Denoise to the AI while a mode is on.
+for (const radio of els.aiChoices) radio.addEventListener('change', showAuto);
+els.auto.addEventListener('click', startAuto);
+els.saveStyle.addEventListener('click', openStyleDialog);
+els.deleteStyle.addEventListener('click', deleteStyle);
+els.styleName.addEventListener('input', updateStyleHint);
+els.styleForm.addEventListener('submit', saveStyle);
+els.styleCancel.addEventListener('click', () => els.styleDialog.close());
+for (const control of [els.frame, els.frameWidth]) control.addEventListener('change', updateFrame);
 els.aiTry.addEventListener('click', () => tryAi());
 
 // Preview: double-click zooms, a drag moves the zoomed photo, a single click tries AI there when a mode is on.
@@ -1301,6 +1487,8 @@ if (!canPickFolder) {
 }
 if (isMobile) els.aiScale.value = '2';
 updateOutputs();
+updateFrame();
+listStyles();
 updateFolderUi();
 updateQueueUi();
 initAi();

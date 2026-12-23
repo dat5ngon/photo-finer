@@ -1,5 +1,7 @@
 import { Renderer } from '../gl/renderer.js';
+import { autoParams, withoutDetail } from './auto.js';
 import { crc32 } from './crc32.js';
+import { MAX_AREA_GROWTH, MAX_EDGE_GROWTH } from './frame.js';
 
 // iOS Safari refuses canvases above about 16.7 MP; used only as a retry when a full-size render fails.
 const SAFE_CANVAS_AREA = 16_777_216;
@@ -12,33 +14,49 @@ export function fitWithin(width, height, maxWidth, maxHeight) {
 /**
  * Decodes, adjusts and encodes one photo at full size. Works in a worker (OffscreenCanvas) and on the main thread.
  * @param {File} file
- * @param {object} params slider values, see DEFAULT_PARAMS
- * @param {{ type: string, quality: number, output?: 'blob' | 'bitmap', maxPixels?: number }} options
- *   'bitmap' skips encoding, for AI Enhance; maxPixels reduces larger photos before adjusting them
+ * @param {object} params slider values, see DEFAULT_PARAMS, or { auto: 'all' | 'tone' } to measure the photo and pick them;
+ *   'tone' leaves Sharpen and Denoise at 0
+ * @param {{ type: string, quality: number, output?: 'blob' | 'bitmap', maxPixels?: number, frame?: import('./frame.js').Frame | null }} options
+ *   'bitmap' skips the frame and encoding, for AI Enhance; maxPixels reduces larger photos before adjusting them
  * @param {() => HTMLCanvasElement | OffscreenCanvas} makeCanvas
  * @returns {Promise<{ blob?: Blob, crc?: number, bitmap?: ImageBitmap, width: number, height: number, resized: boolean }>}
  */
 export async function processImage(file, params, options, makeCanvas) {
   const result =
     (await attempt(file, params, options, makeCanvas, options.maxPixels ?? Infinity)) ??
-    (await attempt(file, params, options, makeCanvas, SAFE_CANVAS_AREA));
+    (await attempt(file, params, options, makeCanvas, SAFE_CANVAS_AREA / (frameOf(options) ? MAX_AREA_GROWTH : 1)));
   if (!result) throw new Error('not enough graphics memory for this photo');
   if (!result.blob) return result;
   const crc = crc32(new Uint8Array(await result.blob.arrayBuffer()));
   return { ...result, crc };
 }
 
+function frameOf({ output, frame }) {
+  return output === 'bitmap' ? null : (frame ?? null);
+}
+
 /** Returns null when the GPU or canvas cannot hold this size, so the caller can retry smaller. */
 async function attempt(file, params, options, makeCanvas, maxArea) {
   const canvas = makeCanvas();
   const renderer = new Renderer(canvas, { preserveDrawingBuffer: true });
+  const frame = frameOf(options);
+  let values = params;
+  // Measured before any reduction, so the values match the ones shown for this photo.
+  const measure = (full) => {
+    const auto = autoParams(full, makeCanvas);
+    values = params.auto === 'tone' ? withoutDetail(auto) : auto;
+  };
   let bitmap;
   try {
-    bitmap = await decode(file, renderer.maxTextureSize, maxArea);
+    const maxEdge = Math.floor(renderer.maxTextureSize / (frame ? MAX_EDGE_GROWTH : 1));
+    bitmap = await decode(file, maxEdge, maxArea, params.auto ? measure : undefined);
     try {
       const { gl } = renderer;
       renderer.setImage(bitmap.image);
-      renderer.render(params);
+      renderer.setFrame(frame);
+      renderer.render(values);
+      // Browsers may silently give a smaller buffer than asked for.
+      if (gl.drawingBufferWidth !== canvas.width || gl.drawingBufferHeight !== canvas.height) return null;
       if (gl.isContextLost() || gl.getError() !== gl.NO_ERROR) return null;
       const { width, height } = bitmap.image;
       if (options.output === 'bitmap') {
@@ -58,14 +76,23 @@ async function attempt(file, params, options, makeCanvas, maxArea) {
   }
 }
 
-/** Decodes a photo at full size, or reduced to fit the limits. The caller closes the image. */
-export async function decode(file, maxEdge, maxArea) {
+/**
+ * Decodes a photo at full size, or reduced to fit the limits. The caller closes the image.
+ * @param {(full: ImageBitmap) => void} [inspect] sees the photo before it is reduced
+ */
+export async function decode(file, maxEdge, maxArea, inspect) {
   let full;
   try {
     // Browsers apply the EXIF orientation by default.
     full = await createImageBitmap(file);
   } catch (e) {
     throw new Error(`cannot decode this file (${e instanceof Error ? e.message : String(e)})`);
+  }
+  try {
+    inspect?.(full);
+  } catch (e) {
+    full.close();
+    throw e;
   }
   let { width, height } = fitWithin(full.width, full.height, maxEdge, maxEdge);
   if (width * height > maxArea) {

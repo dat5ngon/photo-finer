@@ -1,5 +1,6 @@
 // AI Enhance: runs the ONNX upscaler on one image at a time, in fixed-size padded tiles.
 import { crc32 } from '../lib/crc32.js';
+import { placeInFrame } from '../lib/frame.js';
 import { GpuModel } from '../lib/gpu-model.js';
 import { keysFrom, withStore } from '../lib/store.js';
 import { downscale, inputSize, mirror, sharpen, TILE_PAD } from '../lib/tile.js';
@@ -178,8 +179,10 @@ async function enhance({ id, bitmap, scale, strength, sharpenAmount, maxOutputPi
   const srcCtx = src.getContext('2d', { willReadFrequently: true });
 
   const core = section ?? { top: 0, height: H };
-  const out = new OffscreenCanvas(W * scale, core.height * scale);
+  const place = placeInFrame(W * scale, core.height * scale, section ? null : options.frame);
+  const out = new OffscreenCanvas(place.width, place.height);
   const outCtx = out.getContext('2d', { willReadFrequently: Boolean(section) });
+  fillFrame(outCtx, place);
   outCtx.imageSmoothingQuality = 'high';
 
   const S = tile + 2 * TILE_PAD;
@@ -244,7 +247,7 @@ async function enhance({ id, bitmap, scale, strength, sharpenAmount, maxOutputPi
             dst[d + 3] = 255;
           }
         }
-        outCtx.putImageData(rgba, x0 * scale, y0 * scale);
+        outCtx.putImageData(rgba, place.x + x0 * scale, place.y + y0 * scale);
 
         done++;
         const elapsed = performance.now() - started;
@@ -255,7 +258,7 @@ async function enhance({ id, bitmap, scale, strength, sharpenAmount, maxOutputPi
     const tileMs = (performance.now() - started) / total;
     if (strength < 1) {
       outCtx.globalAlpha = 1 - strength;
-      outCtx.drawImage(bitmap, 0, -core.top * scale, W * scale, H * scale);
+      outCtx.drawImage(bitmap, place.x, place.y - core.top * scale, W * scale, H * scale);
     }
     if (section) return { pixels: outCtx.getImageData(0, 0, out.width, out.height).data.buffer, width: out.width, height: out.height };
     // Encoding is the memory peak, and Safari reloaded the page here: drop everything no longer needed first.
@@ -274,19 +277,27 @@ async function enhance({ id, bitmap, scale, strength, sharpenAmount, maxOutputPi
   }
 }
 
-/** Puts a photo's stored sections together and encodes it. Needs no model. */
+function fillFrame(ctx, place) {
+  if (!place.color) return;
+  ctx.fillStyle = place.color;
+  ctx.fillRect(0, 0, place.width, place.height);
+}
+
+/** Puts a photo's stored sections together and encodes it, framed if asked. Needs no model. */
 async function join({ prefix, width, height, options }) {
-  const out = new OffscreenCanvas(width, height);
+  const place = placeInFrame(width, height, options.frame);
+  const out = new OffscreenCanvas(place.width, place.height);
   const ctx = out.getContext('2d');
+  fillFrame(ctx, place);
   let rows = 0;
   for (const key of await withStore('readonly', (store) => store.getAllKeys(keysFrom(prefix)))) {
     const part = await withStore('readonly', (store) => store.get(key));
-    ctx.putImageData(new ImageData(new Uint8ClampedArray(part.pixels), part.width, part.height), 0, part.y);
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(part.pixels), part.width, part.height), place.x, place.y + part.y);
     rows += part.height;
   }
   if (rows !== height) throw new Error('part of this photo is missing; process it again');
   const blob = await out.convertToBlob({ type: options.type, quality: options.quality });
   out.width = 1;
   out.height = 1;
-  return { blob, crc: crc32(new Uint8Array(await blob.arrayBuffer())), width, height };
+  return { blob, crc: crc32(new Uint8Array(await blob.arrayBuffer())), width: place.width, height: place.height };
 }

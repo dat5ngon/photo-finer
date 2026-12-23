@@ -114,6 +114,21 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .row { display: flex; gap: 0.5rem; align-items: center; }
 .row label, legend { font-size: 0.875rem; }
 .row .button { flex: 1; padding-inline: 0.5rem; white-space: nowrap; }
+.row select { flex: 1; min-width: 0; padding: 0.35rem; }
+.styles, .style-list { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.style-list { display: contents; }
+.chip { max-width: 100%; min-height: 32px; padding: 0.25rem 0.75rem; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--text); font: inherit; font-size: 0.8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.chip[aria-pressed="true"] { background: var(--button); border-color: var(--button); color: var(--accent-text); font-weight: 600; }
+.chip.add { border-style: dashed; color: var(--muted); }
+.chip:disabled { opacity: 0.45; cursor: not-allowed; }
+.delete-style { align-self: flex-start; }
+.style-dialog { width: min(360px, 92vw); border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); }
+.style-dialog::backdrop { background: rgb(0 0 0 / 0.6); }
+.style-dialog form { display: flex; flex-direction: column; gap: 0.6rem; }
+.style-dialog h2 { margin: 0; font-size: 1rem; }
+.style-dialog label { font-size: 0.875rem; }
+/* 16px: iPhone zooms the page into smaller text fields. */
+.style-dialog input { padding: 0.5rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; font-size: 16px; }
 .hint { margin: 0; font-size: 0.75rem; color: var(--muted); }
 
 .export {
@@ -126,7 +141,6 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   gap: 0.75rem;
 }
 
-.export select { flex: 1; min-width: 0; padding: 0.35rem; }
 
 .button {
   display: inline-flex;
@@ -147,7 +161,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 
 .button.primary { background: var(--button); border-color: var(--button); color: var(--accent-text); }
 .button:disabled { opacity: 0.45; cursor: not-allowed; }
-.link:focus-visible, .tabs button:focus-visible, .item:focus-visible, .button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.link:focus-visible, .tabs button:focus-visible, .chip:focus-visible, .item:focus-visible, .button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .button.small { padding: 0.25rem 0.6rem; font-size: 0.8rem; flex: 0 0 auto; }
 
@@ -257,7 +271,10 @@ progress { width: 100%; }
   .panel[data-tab="ai"] [data-section]:not([data-section="ai"]),
   .panel[data-tab="export"] [data-section]:not([data-section="export"]) { display: none; }
 
-  .button, .button.small, .link, .segments span, .advanced summary, .export select { min-height: 44px; }
+  .button, .button.small, .link, .segments span, .advanced summary, .row select, .chip { min-height: 44px; }
+  /* One row that scrolls sideways, so many styles do not push the sliders away. */
+  .styles { flex-wrap: nowrap; overflow-x: auto; margin-inline: -0.75rem; padding: 3px 0.75rem; }
+  .chip { flex: 0 0 auto; max-width: 60vw; }
   .advanced summary { align-content: center; }
   .button.small, .rate .button.small { min-width: 44px; min-height: 44px; }
   .remove { width: 44px; height: 44px; }

@@ -50,6 +50,12 @@
       <form id="controls" class="controls" autocomplete="off">
         <section class="controls" data-section="adjust" aria-label="Adjust">
         <p id="scope-note" class="hint" hidden></p>
+        <div class="styles" role="group" aria-label="Quick apply">
+          <button id="auto" type="button" class="chip" aria-pressed="false" title="Picks the sliders for each photo by measuring it">Auto</button>
+          <div id="style-list" class="style-list"></div>
+          <button id="save-style" type="button" class="chip add" disabled>+ Save style</button>
+        </div>
+        <button id="delete-style" type="button" class="link delete-style" hidden></button>
         <div class="control">
           <label for="exposure">Exposure <output for="exposure"></output></label>
           <input id="exposure" name="exposure" type="range" min="-2" max="2" step="0.05" value="0">
@@ -71,6 +77,20 @@
           <input id="denoise" name="denoise" type="range" min="0" max="1" step="0.01" value="0">
         </div>
         <p class="hint">Double-click a slider to reset it.</p>
+        <div class="row">
+          <label for="frame">Frame</label>
+          <select id="frame">
+            <option value="none">None</option>
+            <option value="white">White</option>
+            <option value="black">Black</option>
+            <option value="instant">Instant photo</option>
+          </select>
+          <select id="frame-width" aria-label="Frame width" hidden>
+            <option value="thin">Thin</option>
+            <option value="medium" selected>Medium</option>
+            <option value="wide">Wide</option>
+          </select>
+        </div>
 
         <div class="row">
           <button id="compare" type="button" class="button" disabled>Hold to compare</button>
@@ -176,6 +196,19 @@
       </div>
     </aside>
   </main>
+
+  <dialog id="style-dialog" class="style-dialog" aria-labelledby="style-title">
+    <form id="style-form" method="dialog">
+      <h2 id="style-title">Save style</h2>
+      <label for="style-name">Name</label>
+      <input id="style-name" type="text" maxlength="30" autocomplete="off" required>
+      <p id="style-hint" class="hint"></p>
+      <div class="row">
+        <button type="submit" class="button primary">Save</button>
+        <button id="style-cancel" type="button" class="button">Cancel</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="try-dialog" class="try-dialog" aria-labelledby="try-title">
     <h2 id="try-title">AI preview</h2>
