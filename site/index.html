@@ -91,6 +91,38 @@
             <option value="wide">Wide</option>
           </select>
         </div>
+        <details id="frame-text" class="advanced" hidden>
+          <summary>Text on the frame</summary>
+          <div class="row text-row">
+            <label for="text-title">Title</label>
+            <input id="text-title" type="text" maxlength="80" autocomplete="off">
+          </div>
+          <div class="row text-row">
+            <label for="text-location">Location</label>
+            <input id="text-location" type="text" maxlength="80" autocomplete="off">
+          </div>
+          <div class="row text-row">
+            <label><input id="show-author" type="checkbox"> Author</label>
+            <input id="text-author" type="text" maxlength="80" autocomplete="off" aria-label="Author text">
+          </div>
+          <div class="row text-row">
+            <label><input id="show-camera" type="checkbox"> Camera</label>
+            <input id="text-camera" type="text" maxlength="80" autocomplete="off" aria-label="Camera text">
+          </div>
+          <div class="row text-row">
+            <label><input id="show-lens" type="checkbox"> Lens</label>
+            <input id="text-lens" type="text" maxlength="80" autocomplete="off" aria-label="Lens text">
+          </div>
+          <div class="row text-row">
+            <label><input id="show-settings" type="checkbox"> Settings</label>
+            <input id="text-settings" type="text" maxlength="80" autocomplete="off" aria-label="Settings text">
+          </div>
+          <div class="row text-row">
+            <label><input id="show-date" type="checkbox"> Date</label>
+            <input id="text-date" type="text" maxlength="80" autocomplete="off" aria-label="Date text">
+          </div>
+          <p id="text-note" class="hint"></p>
+        </details>
 
         <div class="row">
           <button id="compare" type="button" class="button" disabled>Hold to compare</button>

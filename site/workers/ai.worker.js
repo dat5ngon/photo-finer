@@ -1,4 +1,5 @@
 // AI Enhance: runs the ONNX upscaler on one image at a time, in fixed-size padded tiles.
+import { drawCaption } from '../lib/caption.js';
 import { crc32 } from '../lib/crc32.js';
 import { placeInFrame } from '../lib/frame.js';
 import { GpuModel } from '../lib/gpu-model.js';
@@ -281,6 +282,7 @@ function fillFrame(ctx, place) {
   if (!place.color) return;
   ctx.fillStyle = place.color;
   ctx.fillRect(0, 0, place.width, place.height);
+  if (place.lines.length) drawCaption(ctx, place, place.height - place.band);
 }
 
 /** Puts a photo's stored sections together and encodes it, framed if asked. Needs no model. */

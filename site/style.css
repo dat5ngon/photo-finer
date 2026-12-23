@@ -128,7 +128,10 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .style-dialog h2 { margin: 0; font-size: 1rem; }
 .style-dialog label { font-size: 0.875rem; }
 /* 16px: iPhone zooms the page into smaller text fields. */
-.style-dialog input { padding: 0.5rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; font-size: 16px; }
+.text-row label { flex: 0 0 5.5rem; display: flex; align-items: center; gap: 0.35rem; }
+.advanced .text-row { margin: 0; }
+.text-row input[type="text"] { flex: 1; min-width: 0; }
+.style-dialog input, .text-row input[type="text"] { padding: 0.5rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; font-size: 16px; }
 .hint { margin: 0; font-size: 0.75rem; color: var(--muted); }
 
 .export {
@@ -271,7 +274,7 @@ progress { width: 100%; }
   .panel[data-tab="ai"] [data-section]:not([data-section="ai"]),
   .panel[data-tab="export"] [data-section]:not([data-section="export"]) { display: none; }
 
-  .button, .button.small, .link, .segments span, .advanced summary, .row select, .chip { min-height: 44px; }
+  .button, .button.small, .link, .segments span, .advanced summary, .row select, .chip, .text-row label { min-height: 44px; }
   /* One row that scrolls sideways, so many styles do not push the sliders away. */
   .styles { flex-wrap: nowrap; overflow-x: auto; margin-inline: -0.75rem; padding: 3px 0.75rem; }
   .chip { flex: 0 0 auto; max-width: 60vw; }

@@ -9,7 +9,7 @@ Browser-only photo enhancer. Photos never leave the device. Plan: `ideas/Client-
 - Phase 3 (AI Enhance v1): 2x or 4x upscaling with the Real-ESRGAN compact model through ONNX Runtime Web, on WebGPU when available and WASM otherwise; model version picker with rollback; Service Worker for offline use and model caching.
 - AI modes (model v2): Smart Finer and Smart Denoise (Light or Strong) at the same size, Upscale 2x or 4x, an AI strength slider, and a quick try-out on a spot of the photo with a time estimate.
 - Editing UI: one-screen layout with the photo and Process always visible (tabs on phones), thumbnails, 100% zoom that matches the saved file pixel for pixel, Saved or Changed status, and Undo after Clear.
-- Auto, styles and frames: Auto picks the sliders for each photo by measuring it, slider settings can be saved as named styles and applied with one tap, and a white, black or instant-photo frame can go around the photo.
+- Auto, styles and frames: Auto picks the sliders for each photo by measuring it, slider settings can be saved as named styles and applied with one tap, and a white, black or instant-photo frame can go around the photo, with an optional caption (title, location, author, camera, lens, settings, date).
 - Phase 4 (fine-tuning tools): training, evaluation with the release gate, quantization, packaging and a Colab notebook in `training/`. Smoke-tested on CPU; the first real fine-tune (model v3) needs our photo pairs.
 - Phase 5 (feedback loop, ratings only): Good and Bad buttons on AI results, sent to a Cloudflare Worker in `feedback/`. Off until the Worker is deployed and `site/config.json` names it. Photo uploads wait for Legal review, as the plan says.
 
@@ -26,7 +26,7 @@ Then open http://localhost:8080. `serve.py` serves `site/` with the right MIME t
 - `site/app.js`: UI, photo list, preview and batch flow.
 - `site/gl/renderer.js` and `site/shaders/`: the WebGL2 pipeline.
 - `site/lib/process.js`: decode, adjust and encode one photo at full size; shared by workers and the main thread.
-- `site/lib/auto.js`: Auto's measurements and rules. `site/lib/styles.js`: saved styles. `site/lib/frame.js`: frame sizes and placement.
+- `site/lib/auto.js`: Auto's measurements and rules. `site/lib/styles.js`: saved styles. `site/lib/frame.js`: frame sizes and placement. `site/lib/caption.js`: text on the frame. `site/lib/exif.js`: reads author and camera details from JPEG files.
 - `site/lib/runner.js`: worker pool (cores - 1, at most 4, at most 2 on phones), with a main-thread fallback where workers cannot use WebGL2.
 - `site/lib/save.js`: folder saving (File System Access API, folder remembered in IndexedDB) and ZIP download.
 - `site/lib/store.js`: the one IndexedDB store, used by the page and the AI worker.
@@ -59,6 +59,7 @@ Then open http://localhost:8080. `serve.py` serves `site/` with the right MIME t
 - With Auto on, each photo in a batch gets its own values; moving a slider turns it off and applies the values on screen to all photos. With an AI mode on, Auto leaves Sharpen and Denoise at 0.
 - Styles hold the five slider values only, in this browser's localStorage. Safari may delete them after seven days of use without a visit to the site.
 - A frame adds canvas around the photo before its only encode: the photo's pixels are identical with and without it. It grows the image by at most a third, so a 12 MP photo stays under Safari's 16.7 MP canvas limit; larger photos may be reduced there. The 100% view leaves the frame out.
+- Frame text: ticked fields left empty come from each photo's EXIF data (JPEG only), typed text replaces it for all photos, and the title belongs to one photo. The app does not read the GPS position; a place name is typed by hand. Saved files carry no EXIF data themselves, as before. The author name is remembered in this browser.
 - The fitted preview renders a screen-sized copy, so Sharpen and Denoise look weaker there than in the saved file. The 100% view uses the full-size photo and the export shader; it holds the decoded photo in memory (about 48 MB for 12 MP) until you leave it.
 - Preview gestures: double-click zooms, a drag or the arrow keys move the zoomed photo, Escape leaves it, and a single click tries AI there when a mode is on.
 - Folder saving never overwrites: a second run writes `name-enhanced-1.jpg` and so on.

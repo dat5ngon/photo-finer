@@ -1,5 +1,6 @@
 import vertexSource from '../shaders/fullscreen.vert.js';
 import fragmentSource from '../shaders/adjust.frag.js';
+import { drawCaption } from '../lib/caption.js';
 import { placeInFrame } from '../lib/frame.js';
 
 export const DEFAULT_PARAMS = Object.freeze({
@@ -56,6 +57,7 @@ export class Renderer {
   setView(view) {
     this.view = view;
     this.place = placeInFrame(view.w, view.h, this.frame);
+    this.#uploadCaption();
     const { width, height } = this.place;
     if (this.canvas.width !== width) this.canvas.width = width;
     if (this.canvas.height !== height) this.canvas.height = height;
@@ -92,12 +94,32 @@ export class Renderer {
     gl.uniform1f(loc.u_denoise, params.denoise);
     gl.uniform1i(loc.u_bypass, bypass ? 1 : 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (!place.lines.length) return;
+    gl.viewport(0, 0, place.width, place.band);
+    gl.bindTexture(gl.TEXTURE_2D, this.captionTexture);
+    gl.uniform4f(loc.u_view, 0, 0, 1, 1);
+    gl.uniform1i(loc.u_bypass, 1);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  #uploadCaption() {
+    const { gl, place } = this;
+    if (!place.lines.length) return;
+    const canvas = typeof document === 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas');
+    canvas.width = place.width;
+    canvas.height = place.band;
+    drawCaption(canvas.getContext('2d'), place, 0);
+    gl.bindTexture(gl.TEXTURE_2D, this.captionTexture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+    canvas.width = 1;
+    canvas.height = 1;
   }
 
   /** Frees GPU memory; the canvas can be dropped afterwards. */
   dispose() {
     const { gl } = this;
     gl.deleteTexture(this.texture);
+    gl.deleteTexture(this.captionTexture);
     gl.deleteProgram(this.program);
     gl.deleteVertexArray(this.vao);
     gl.getExtension('WEBGL_lose_context')?.loseContext();
@@ -118,13 +140,19 @@ export class Renderer {
     this.loc = Object.fromEntries(UNIFORMS.map((name) => [name, gl.getUniformLocation(this.program, name)]));
     this.vao = gl.createVertexArray();
 
-    this.texture = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.texture);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.captionTexture = createTexture(gl);
+    this.texture = createTexture(gl);
   }
+}
+
+function createTexture(gl) {
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return texture;
 }
 
 function compileShader(gl, type, source) {

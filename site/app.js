@@ -1,6 +1,8 @@
 import { Renderer, DEFAULT_PARAMS } from './gl/renderer.js';
 import { decode, fitWithin } from './lib/process.js';
 import { autoParams, withoutDetail } from './lib/auto.js';
+import { captionLines } from './lib/caption.js';
+import { readExif } from './lib/exif.js';
 import { hasWidths } from './lib/frame.js';
 import { findStyle, loadStyles, MAX_STYLES, putStyle, sameParams, storeStyles } from './lib/styles.js';
 import { dropThumbnails, lazyThumbnail } from './lib/thumbs.js';
@@ -40,6 +42,9 @@ const MAX_FILES = 500;
 const MAX_PREVIEW_EDGE = 2048;
 const TRY_SIZE = 256;
 const ZIP_NAME = 'enhanced-photos';
+const AUTHOR_KEY = 'author';
+/** Frame texts that can come from the photo itself. */
+const PHOTO_TEXTS = ['author', 'camera', 'lens', 'settings', 'date'];
 const DOUBLE_CLICK_MS = 250;
 const PAN_STEP = 80;
 const AI_ABOUT = {
@@ -132,6 +137,10 @@ const els = {
   styleCancel: $('style-cancel'),
   frame: $('frame'),
   frameWidth: $('frame-width'),
+  frameText: $('frame-text'),
+  textTitle: $('text-title'),
+  textLocation: $('text-location'),
+  textNote: $('text-note'),
   panel: $('panel'),
   tabs: $('tabs'),
 };
@@ -343,17 +352,42 @@ function deleteStyle() {
   els.auto.focus();
 }
 
-/** The chosen frame, or null. */
+/** The chosen frame and what to write on it, or null. The same for all photos; see frameFor. */
 function frameSettings() {
-  return els.frame.value === 'none' ? null : { kind: els.frame.value, width: els.frameWidth.value };
+  if (els.frame.value === 'none') return null;
+  const text = { location: els.textLocation.value };
+  for (const key of PHOTO_TEXTS) text[key] = $(`show-${key}`).checked ? $(`text-${key}`).value : null;
+  return { kind: els.frame.value, width: els.frameWidth.value, text };
+}
+
+/** The frame for one photo, with its title and camera details filled in. */
+function frameFor(frame, title, exif) {
+  return frame && { kind: frame.kind, width: frame.width, lines: captionLines(frame.text, title, exif ?? {}) };
+}
+
+function selectedFrame() {
+  return frameFor(frameSettings(), state.selected?.title ?? '', state.selected?.exif);
 }
 
 function updateFrame() {
+  const on = els.frame.value !== 'none';
   els.frameWidth.hidden = !hasWidths(els.frame.value);
+  els.frameText.hidden = !on;
   if (state.renderer?.source && !state.zoom) {
-    state.renderer.setFrame(frameSettings());
+    state.renderer.setFrame(selectedFrame());
     scheduleRender();
   }
+}
+
+/** Shows the selected photo's title, and what the empty fields take from the photo. */
+function updateFrameTexts() {
+  const { selected } = state;
+  els.textTitle.disabled = !selected;
+  els.textTitle.value = selected?.title ?? '';
+  for (const key of PHOTO_TEXTS) $(`text-${key}`).placeholder = selected?.exif ? (selected.exif[key] ?? 'Not in this photo') : '';
+  els.textNote.textContent =
+    `${state.items.length > 1 ? 'The title is for the selected photo; the rest is for all photos. ' : ''}` +
+    'Ticked fields left empty use what each photo says about itself.';
 }
 
 function getRenderer() {
@@ -376,23 +410,23 @@ function setItemStatus(item, status, detail = '') {
   item.reasonEl.textContent = status === 'failed' ? detail : '';
 }
 
-/** Everything that affects a saved file, to tell when a saved photo is out of date. */
-function settingsKey() {
+/** Everything that affects a photo's saved file, to tell when it is out of date. */
+function settingsKey(item) {
   let ai = null;
   if (aiChoice() !== 'off' && state.manifest) {
     const { mode, scale, strength, version } = aiSettings();
     ai = { mode, scale, strength, version: version.id };
   }
-  return JSON.stringify({ params: jobParams(), frame: frameSettings(), type: els.format.value, quality: els.quality.value, ai });
+  const frame = frameSettings();
+  return JSON.stringify({ params: jobParams(), frame: frame && { ...frame, title: item.title }, type: els.format.value, quality: els.quality.value, ai });
 }
 
 /** Switches photos between Saved and Changed as the settings move away from, or back to, what was saved. */
 function refreshSaved() {
   if (state.running) return;
-  const key = settingsKey();
   for (const item of state.items) {
     if (item.status !== 'saved' && item.status !== 'changed') continue;
-    if (item.savedKey === key) setItemStatus(item, 'saved', item.savedName);
+    if (item.savedKey === settingsKey(item)) setItemStatus(item, 'saved', item.savedName);
     else setItemStatus(item, 'changed', 'settings changed since it was saved');
   }
   updateProcessButton();
@@ -400,8 +434,7 @@ function refreshSaved() {
 
 /** Photos without a finished result for the current settings: what Process runs. */
 function unfinishedItems() {
-  const key = settingsKey();
-  return state.items.filter((item) => !((item.status === 'saved' || item.status === 'ready') && item.savedKey === key));
+  return state.items.filter((item) => !((item.status === 'saved' || item.status === 'ready') && item.savedKey === settingsKey(item)));
 }
 
 function updateProcessButton() {
@@ -430,6 +463,7 @@ function updateQueueUi() {
   els.addFolder.disabled = busy || !state.renderer;
   document.body.classList.toggle('has-photos', n > 0);
   updateScopeNote();
+  updateFrameTexts();
   updateAiUi();
 }
 
@@ -489,7 +523,7 @@ function addFiles(fileList) {
     els.queue.append(li);
     lazyThumbnail(thumb, file);
 
-    const item = { file, status: 'queued', button, stateEl, reasonEl, removeButton, thumb, savedKey: '', savedName: '', auto: null };
+    const item = { file, status: 'queued', button, stateEl, reasonEl, removeButton, thumb, savedKey: '', savedName: '', auto: null, title: '', exif: null };
     button.addEventListener('click', () => selectItem(item));
     removeButton.addEventListener('click', () => removeItem(item));
     setItemStatus(item, 'queued');
@@ -580,6 +614,7 @@ function selectItem(item, { quiet = false } = {}) {
   state.selected = item;
   state.tryPoint = { x: 0.5, y: 0.5 };
   item.button.setAttribute('aria-current', 'true');
+  updateFrameTexts();
   showPreview(item, quiet);
 }
 
@@ -588,6 +623,8 @@ async function showPreview(item, quiet) {
   const token = ++state.previewToken;
   let full;
   try {
+    item.exif ??= await readExif(file);
+    if (token === state.previewToken) updateFrameTexts();
     full = await createImageBitmap(file);
   } catch (e) {
     if (token !== state.previewToken) return;
@@ -619,7 +656,7 @@ async function showPreview(item, quiet) {
     state.previewBitmap?.close();
     state.previewBitmap = preview;
     renderer.setImage(preview);
-    renderer.setFrame(frameSettings());
+    renderer.setFrame(selectedFrame());
     item.auto ??= autoParams(full, () => document.createElement('canvas'));
     showAuto();
     els.preview.setAttribute('aria-label', `Preview of ${file.name}`);
@@ -656,7 +693,7 @@ function zoomOut() {
   if (!state.zoom) return;
   endZoom();
   state.renderer.setImage(state.previewBitmap);
-  state.renderer.setFrame(frameSettings());
+  state.renderer.setFrame(selectedFrame());
   scheduleRender();
 }
 
@@ -851,7 +888,7 @@ async function offerResume() {
 /** Puts the interrupted run's photos and settings back, then carries on. */
 async function resumeRun() {
   const { job } = state;
-  const { params, format, quality, frame, ai } = job.settings;
+  const { params, format, quality, frame, titles, ai } = job.settings;
   if (!state.manifest) {
     setStatus('The AI model list is still loading. Try again in a moment.', true);
     return;
@@ -862,6 +899,12 @@ async function resumeRun() {
   if (!state.auto) showParams(params);
   els.frame.value = frame?.kind ?? 'none';
   if (frame) els.frameWidth.value = frame.width;
+  els.textLocation.value = frame?.text?.location ?? '';
+  for (const key of PHOTO_TEXTS) {
+    const text = frame?.text?.[key] ?? null;
+    $(`show-${key}`).checked = text !== null;
+    if (text !== null) $(`text-${key}`).value = text;
+  }
   updateFrame();
   els.format.value = format;
   els.quality.value = quality;
@@ -874,7 +917,11 @@ async function resumeRun() {
   updateOutputs();
   updateStyles();
   addFiles(job.photos.map(({ file }) => file));
-  for (const item of state.items) item.jobIndex = job.photos.find(({ file }) => file === item.file).index;
+  for (const item of state.items) {
+    item.jobIndex = job.photos.find(({ file }) => file === item.file).index;
+    item.title = titles?.[item.jobIndex] ?? '';
+  }
+  updateFrameTexts();
   setJob(null);
   await processAll({ resume: true });
 }
@@ -932,7 +979,11 @@ async function processAll({ resume = false } = {}) {
   if (!target) return;
 
   const params = jobParams();
-  const options = { type: els.format.value, quality: Number(els.quality.value), frame: frameSettings() };
+  const options = { type: els.format.value, quality: Number(els.quality.value) };
+  const frame = frameSettings();
+  // As they are now: titles can be edited while the run goes on.
+  const titles = new Map(items.map((item) => [item, item.title]));
+  const savedKeys = new Map(items.map((item) => [item, settingsKey(item)]));
   const useAi = aiChoice() !== 'off' && Boolean(state.manifest);
   const ai = useAi ? aiSettings() : null;
   const notes = new Set();
@@ -941,7 +992,6 @@ async function processAll({ resume = false } = {}) {
   let failed = 0;
   let cancelled = 0;
 
-  const savedKey = settingsKey();
   els.showFailed.hidden = true;
   setResults(null);
   setJob(null);
@@ -982,7 +1032,7 @@ async function processAll({ resume = false } = {}) {
           item.jobIndex = index;
         });
         setStatus('Preparing...');
-        const settings = { params, format: options.type, quality: els.quality.value, frame: options.frame, ai: { mode: ai.mode, scale: ai.scale, strength: ai.strength, versionId: ai.version.id } };
+        const settings = { params, format: options.type, quality: els.quality.value, frame, titles: items.map((item) => item.title), ai: { mode: ai.mode, scale: ai.scale, strength: ai.strength, versionId: ai.version.id } };
         // Without room to store the photos the run still works; it just cannot continue after a reload.
         await saveJob(settings, items.map((item) => item.file)).catch(() => dropJob());
       }
@@ -996,6 +1046,8 @@ async function processAll({ resume = false } = {}) {
       try {
         if (state.cancelRequested) throw Object.assign(new Error('cancelled'), { name: 'CancelError' });
         let result;
+        if (frame) item.exif ??= await readExif(item.file);
+        const output = { ...options, frame: frameFor(frame, titles.get(item), item.exif) };
         if (useAi) {
           const adjusted = await runner.run(
             { file: item.file, params, options: { ...options, output: 'bitmap', maxPixels: aiInputLimit(ai) } },
@@ -1012,17 +1064,17 @@ async function processAll({ resume = false } = {}) {
             if (info.backend === 'wasm' && state.ai.gpuProblem) notes.add(`the GPU did not work (${state.ai.gpuProblem}), so AI used the slower CPU`);
           };
           result = inSections
-            ? await enhanceInSections(state.ai, adjusted.bitmap, { ...ai, options }, item.jobIndex, { onProgress, onEngine, isCancelled: () => state.cancelRequested })
-            : await state.ai.enhance(adjusted.bitmap, { ...ai, options }, onProgress);
+            ? await enhanceInSections(state.ai, adjusted.bitmap, { ...ai, options: output }, item.jobIndex, { onProgress, onEngine, isCancelled: () => state.cancelRequested })
+            : await state.ai.enhance(adjusted.bitmap, { ...ai, options: output }, onProgress);
           if (result.resized || (isMobile && adjusted.resized)) notes.add(`some photos were reduced before AI to keep results under ${megapixels(MAX_OUTPUT_PIXELS)} MP`);
           else if (adjusted.resized) notes.add("some photos were downscaled to fit this device's limits");
         } else {
-          result = await runner.run({ file: item.file, params, options }, () => setItemStatus(item, 'working'));
+          result = await runner.run({ file: item.file, params, options: output }, () => setItemStatus(item, 'working'));
           if (result.resized) notes.add("some photos were downscaled to fit this device's limits");
         }
         setItemStatus(item, 'saving');
         const name = await target.save(outputName(item.file.name, result.blob.type), result.blob, result.crc);
-        item.savedKey = savedKey;
+        item.savedKey = savedKeys.get(item);
         item.savedName = name;
         setItemStatus(item, target.savesOnTap ? 'ready' : 'saved', name);
         saved++;
@@ -1351,6 +1403,17 @@ els.styleName.addEventListener('input', updateStyleHint);
 els.styleForm.addEventListener('submit', saveStyle);
 els.styleCancel.addEventListener('click', () => els.styleDialog.close());
 for (const control of [els.frame, els.frameWidth]) control.addEventListener('change', updateFrame);
+els.frameText.addEventListener('input', (event) => {
+  const { id, value } = event.target;
+  if (event.target === els.textTitle && state.selected) state.selected.title = value;
+  // Typing a text means it should show.
+  if (id !== 'text-title' && id.startsWith('text-') && value) {
+    const box = $(id.replace('text-', 'show-'));
+    if (box) box.checked = true;
+  }
+  if (id === 'text-author') localStorage.setItem(AUTHOR_KEY, value);
+  updateFrame();
+});
 els.aiTry.addEventListener('click', () => tryAi());
 
 // Preview: double-click zooms, a drag moves the zoomed photo, a single click tries AI there when a mode is on.
@@ -1487,6 +1550,7 @@ if (!canPickFolder) {
 }
 if (isMobile) els.aiScale.value = '2';
 updateOutputs();
+$('text-author').value = localStorage.getItem(AUTHOR_KEY) ?? '';
 updateFrame();
 listStyles();
 updateFolderUi();
