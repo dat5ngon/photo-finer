@@ -75,6 +75,10 @@ main {
   overflow: hidden;
 }
 
+/* Without this, holding a finger on the photo opens the Copy / Look Up menu on iPhone. */
+.stage, .try-pair, .button { -webkit-touch-callout: none; }
+.stage, .try-pair { -webkit-user-select: none; user-select: none; }
+
 .stage.dragging { outline: 3px dashed var(--accent); outline-offset: -12px; }
 
 .stage canvas {
@@ -157,6 +161,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   font: inherit;
   font-size: 0.875rem;
   cursor: pointer;
+  -webkit-user-select: none;
   user-select: none;
 }
 
