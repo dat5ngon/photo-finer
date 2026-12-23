@@ -115,6 +115,7 @@ const els = {
   progress: $('progress'),
   process: $('process'),
   cancel: $('cancel'),
+  actionBar: $('action-bar'),
   status: $('status'),
   resume: $('resume'),
   resumeRun: $('resume-run'),
@@ -184,6 +185,7 @@ const state = {
 function setStatus(message, isError = false) {
   els.status.textContent = message;
   els.status.classList.toggle('error', isError);
+  els.actionBar.classList.remove('quiet');
 }
 
 function errorText(e) {
@@ -444,6 +446,7 @@ function updateProcessButton() {
   const allNew = todo.length < n && todo.every((item) => item.status === 'queued');
   els.process.textContent = !n ? 'Process photos' : todo.length ? `Process ${plural(todo.length, allNew ? 'new photo' : 'photo')}` : 'Process again';
   els.process.classList.toggle('primary', !state.results?.unsaved && (n === 0 || todo.length > 0));
+  els.actionBar.classList.toggle('idle', n > 0 && !todo.length);
 }
 
 function showSection(name) {
@@ -799,6 +802,7 @@ function canShare(file) {
 /** @param {boolean} [restored] true for files kept from before a page reload */
 function setResults(files, restored = false) {
   state.results = files?.length ? { files, next: 0, unsaved: true, restored } : null;
+  els.actionBar.classList.remove('saved');
   updateResults();
 }
 
@@ -853,7 +857,10 @@ async function saveResult() {
     setStatus(`Shared ${file.name}.`);
     resultSaved();
     // Only here: a plain download gives no sign that it worked, so its stored copy stays until the next run.
-    if (!results.unsaved) dropStoredResults();
+    if (!results.unsaved) {
+      dropStoredResults();
+      els.actionBar.classList.add('saved', 'quiet'); // phones hide the bar until there is something to do or read
+    }
   } catch (e) {
     if (e?.name !== 'AbortError') setStatus(`Could not open the share menu (${errorText(e)}). Use Download instead.`, true);
   }

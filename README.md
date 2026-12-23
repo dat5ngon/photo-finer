@@ -69,7 +69,7 @@ Then open http://localhost:8080. `serve.py` serves `site/` with the right MIME t
 - AI runs on iPhone and iPad continue after a page reload (`site/lib/resume.js`). Each photo is processed in sections of at most about 1.5 MP, stored in IndexedDB as raw pixels; the unfinished photos and settings are stored too. A reload costs at most one section, and the result is byte-identical to an uninterrupted run on the same engine. All of it is deleted when the run ends, is discarded, or a new one starts. The status line then says where and how the run stopped.
 - Running the AI at half size was 4x faster but made clean and soft photos worse than no AI (25.4 and 26.0 dB PSNR for Finer).
 - The screen is kept awake while photos are processed, where the browser allows it.
-- Process runs only photos without a finished result for the current settings; when all are done the button says Process again. Results not saved yet stay available next to the new ones.
+- Process runs only photos without a finished result for the current settings; when all are done the button says Process again. Results not saved yet stay available next to the new ones. On phones the button area hides once the results are shared, and returns when a setting changes or there is a message.
 - ZIP mode keeps all results in memory until the batch ends; archives split at 1.5 GB.
 - Limits: 500 photos per list, 200 MB per file. HEIC and RAW files cannot be decoded by most browsers.
 - To turn the Service Worker's cross-origin isolation off, set `ISOLATE = false` in `site/sw.js`.
