@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
+  <title>Photo Finer GPU test</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="gpu-test.css">
+  <script type="module" src="gpu-test.js"></script>
+</head>
+<body>
+  <h1>GPU speed test</h1>
+  <p>Checks how fast this device's GPU can run Smart Finer. Nothing leaves this device.</p>
+  <button id="start" type="button">1. Test speed</button>
+  <button id="pick" type="button" disabled>2. Try it on a photo</button>
+  <input id="file" type="file" accept="image/*" hidden>
+  <progress id="progress" value="0" max="1" aria-label="Test progress" hidden></progress>
+  <p id="status" role="status" aria-live="polite"></p>
+  <ul id="log"></ul>
+  <figure id="result" hidden>
+    <img id="image" alt="The photo after Smart Finer">
+    <figcaption>Touch and hold the photo to save it.</figcaption>
+  </figure>
+  <p><a href="./">Back to Photo Finer</a></p>
+</body>
+</html>

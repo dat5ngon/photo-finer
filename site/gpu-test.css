@@ -1,0 +1,11 @@
+:root { color-scheme: light dark; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+body { max-width: 40rem; margin: 0 auto; padding: 1rem; line-height: 1.45; }
+[hidden] { display: none !important; }
+h1 { margin: 0; font-size: 1.3rem; }
+button { display: block; width: 100%; min-height: 48px; margin: 0.6rem 0; border: 0; border-radius: 8px; background: #2563eb; color: #fff; font: inherit; }
+button:disabled { opacity: 0.45; }
+progress { width: 100%; }
+#status { min-height: 1.5em; font-weight: 600; overflow-wrap: anywhere; }
+#log { padding-left: 1.2rem; }
+figure { margin: 1rem 0; }
+img { max-width: 100%; }
