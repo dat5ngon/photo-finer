@@ -199,6 +199,13 @@ export class ZipTarget {
     return entries.length;
   }
 
+  /** Leaves earlier results stored on this device and adds to them, for files the user has not saved yet. */
+  async keepStored() {
+    const entries = await withStore('readonly', (store) => store.getAll(keysFrom(RESULT_PREFIX))).catch(() => []);
+    for (const entry of entries) this.#names.add(entry.name);
+    this.#stored = entries.length;
+  }
+
   collect({ name, data, type, crc }) {
     if (!this.#zip.fits(data.size ?? data.byteLength)) this.#flush();
     this.#zip.add(name, data, crc);

@@ -169,13 +169,20 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .queue-list:empty { display: none; }
 
 .queue-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.4rem; padding: 0.4rem; }
-.queue-list li { min-width: 0; }
+.queue-list li { position: relative; min-width: 0; }
 .queue-list li[data-status="failed"] { grid-column: 1 / -1; display: flex; gap: 0.5rem; align-items: center; }
 .queue-list li[data-status="failed"] .item { flex: 0 0 33%; }
 
 .item { position: relative; display: block; width: 100%; padding: 3px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; font-size: 0.75rem; text-align: left; cursor: pointer; }
 .item canvas { display: block; width: 100%; aspect-ratio: 4 / 3; border-radius: 4px; background: var(--stage); }
 .item .name { display: block; margin-top: 2px; }
+.remove { position: absolute; top: 0; right: 0; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; background: none; cursor: pointer; }
+.remove::before { content: "\00d7"; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--panel); color: var(--text); font-size: 1rem; line-height: 1; }
+.remove:hover::before { background: var(--danger); color: var(--panel); }
+.remove:disabled { display: none; }
+.remove:focus-visible { outline: none; }
+.remove:focus-visible::before { outline: 3px solid var(--text); outline-offset: 1px; }
+[data-status="failed"] .remove { position: static; order: 1; flex: 0 0 auto; margin-left: auto; }
 .item .state { position: absolute; top: 6px; left: 6px; padding: 0 0.3rem; border-radius: 4px; background: var(--panel); }
 [data-status="queued"] .state { display: none; }
 .rate { display: flex; gap: 0.25rem; align-items: center; padding: 2px 3px; font-size: 0.75rem; color: var(--muted); }
@@ -253,6 +260,8 @@ progress { width: 100%; }
   .button, .button.small, .link, .segments span, .advanced summary, .export select { min-height: 44px; }
   .advanced summary { align-content: center; }
   .button.small, .rate .button.small { min-width: 44px; min-height: 44px; }
+  .remove { width: 44px; height: 44px; }
+  .remove::before { width: 26px; height: 26px; }
   .zoom { right: 0.75rem; bottom: 0.75rem; }
   input[type="range"] { height: 44px; margin: 0; }
 }

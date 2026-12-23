@@ -231,6 +231,22 @@ function refreshSaved() {
     if (item.savedKey === key) setItemStatus(item, 'saved', item.savedName);
     else setItemStatus(item, 'changed', 'settings changed since it was saved');
   }
+  updateProcessButton();
+}
+
+/** Photos without a finished result for the current settings: what Process runs. */
+function unfinishedItems() {
+  const key = settingsKey();
+  return state.items.filter((item) => !((item.status === 'saved' || item.status === 'ready') && item.savedKey === key));
+}
+
+function updateProcessButton() {
+  if (state.running) return;
+  const n = state.items.length;
+  const todo = unfinishedItems();
+  const allNew = todo.length < n && todo.every((item) => item.status === 'queued');
+  els.process.textContent = !n ? 'Process photos' : todo.length ? `Process ${plural(todo.length, allNew ? 'new photo' : 'photo')}` : 'Process again';
+  els.process.classList.toggle('primary', !state.results?.unsaved && (n === 0 || todo.length > 0));
 }
 
 function showSection(name) {
@@ -241,8 +257,9 @@ function showSection(name) {
 function updateQueueUi() {
   const n = state.items.length;
   els.count.textContent = String(n);
-  els.process.textContent = n ? `Process ${plural(n, 'photo')}` : 'Process photos';
+  updateProcessButton();
   const busy = state.running || state.trying;
+  for (const item of state.items) item.removeButton.disabled = busy;
   els.process.disabled = busy || n === 0;
   els.clear.disabled = busy || n === 0;
   els.addPhotos.disabled = busy || !state.renderer;
@@ -294,12 +311,18 @@ function addFiles(fileList) {
     button.append(thumb, name, stateEl);
     const reasonEl = document.createElement('p');
     reasonEl.className = 'reason';
-    li.append(button, reasonEl);
+    const removeButton = document.createElement('button');
+    removeButton.type = 'button';
+    removeButton.className = 'remove';
+    removeButton.title = 'Remove from the list';
+    removeButton.setAttribute('aria-label', `Remove ${file.name} from the list`);
+    li.append(button, removeButton, reasonEl);
     els.queue.append(li);
     lazyThumbnail(thumb, file);
 
-    const item = { file, status: 'queued', button, stateEl, reasonEl, thumb, savedKey: '', savedName: '' };
+    const item = { file, status: 'queued', button, stateEl, reasonEl, removeButton, thumb, savedKey: '', savedName: '' };
     button.addEventListener('click', () => selectItem(item));
+    removeButton.addEventListener('click', () => removeItem(item));
     setItemStatus(item, 'queued');
     state.items.push(item);
     added++;
@@ -317,6 +340,25 @@ function addFiles(fileList) {
   if (overLimit) skipped.push(`${overLimit} over the ${MAX_FILES}-photo limit`);
   const message = `Added ${plural(added, 'photo')}${skipped.length ? `; skipped ${skipped.join(', ')}` : ''}.`;
   setStatus(message, added === 0 && skipped.length > 0);
+}
+
+/** Takes one photo off the list. A finished result that is not saved yet stays available. */
+function removeItem(item) {
+  if (state.running || state.trying) return;
+  if (state.items.length === 1) {
+    clearItems(); // which offers Undo
+    return;
+  }
+  const index = state.items.indexOf(item);
+  state.items.splice(index, 1);
+  item.button.parentElement.remove();
+  dropThumbnails([item.thumb]);
+  const neighbor = state.items[Math.min(index, state.items.length - 1)];
+  if (state.selected === item) selectItem(neighbor, { quiet: true });
+  els.showFailed.hidden = true;
+  updateQueueUi();
+  neighbor.removeButton.focus();
+  setStatus(`Removed ${item.file.name}.`);
 }
 
 function forgetCleared() {
@@ -546,7 +588,7 @@ function setResults(files, restored = false) {
 function updateResults() {
   const { results } = state;
   els.results.hidden = !results;
-  els.process.classList.toggle('primary', !results?.unsaved);
+  updateProcessButton();
   if (!results) return;
   const file = results.files[results.next];
   const what = file.name.endsWith('.zip') ? 'ZIP' : 'photo';
@@ -688,7 +730,12 @@ function setRunning(running) {
 /** @param {{ resume?: boolean }} [opts] resume carries on an interrupted run instead of starting over */
 async function processAll({ resume = false } = {}) {
   if (state.running || state.trying || !state.items.length) return;
-  if (!resume && (state.results?.unsaved || state.job) && !window.confirm('The last result is not saved yet. Process again and discard it?')) return;
+  const todo = unfinishedItems();
+  const items = todo.length ? todo : [...state.items];
+  const redoesUnsaved = Boolean(state.results?.unsaved) && items.some((item) => item.status === 'ready');
+  if (!resume && (redoesUnsaved || state.job) && !window.confirm('The last result is not saved yet. Process again and discard it?')) return;
+  /** Finished files the user has yet to save, offered again next to the new ones. */
+  const kept = !resume && !redoesUnsaved && !state.job && state.results?.unsaved ? state.results.files.slice(state.results.next) : [];
   let target;
   try {
     target = await openTarget();
@@ -698,7 +745,6 @@ async function processAll({ resume = false } = {}) {
   }
   if (!target) return;
 
-  const items = [...state.items];
   const params = { ...state.params };
   const options = { type: els.format.value, quality: Number(els.quality.value) };
   const useAi = aiChoice() !== 'off' && Boolean(state.manifest);
@@ -742,7 +788,8 @@ async function processAll({ resume = false } = {}) {
     if (resume) {
       before = await target.addStored();
     } else {
-      await dropStoredResults();
+      if (kept.length) await target.keepStored();
+      else await dropStoredResults();
       if (isIOS) await dropJob();
       if (inSections) {
         items.forEach((item, index) => {
@@ -815,7 +862,7 @@ async function processAll({ resume = false } = {}) {
     const parts = target.savesOnTap
       ? [`Finished ${saved} of ${items.length} in ${seconds} s${before ? `, plus ${before} from before` : ''}${target.files.length ? '. Tap the button below to save' : ''}`]
       : [`Saved ${saved} of ${items.length} to ${target.label} in ${seconds} s`];
-    setResults(target.files);
+    setResults([...kept, ...(target.files ?? [])]);
     if (inSections) await dropJob();
     if (cancelled) parts.push(`${cancelled} cancelled`);
     parts.push(...notes);
@@ -823,6 +870,7 @@ async function processAll({ resume = false } = {}) {
     els.showFailed.hidden = failed === 0;
     els.showFailed.textContent = `${failed} failed: show why`;
   } catch (e) {
+    setResults(kept);
     setStatus(`Processing stopped: ${errorText(e)}`, true);
   } finally {
     endRecord();
