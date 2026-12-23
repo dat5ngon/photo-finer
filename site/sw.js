@@ -19,6 +19,7 @@ const APP_FILES = [
   'lib/crc32.js',
   'lib/device.js',
   'lib/feedback.js',
+  'lib/gpu-model.js',
   'lib/process.js',
   'lib/resume.js',
   'lib/runner.js',

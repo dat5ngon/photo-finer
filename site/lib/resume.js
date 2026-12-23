@@ -3,11 +3,13 @@
 // this device. Everything is deleted when the run ends, is discarded, or a new one starts.
 import { MAX_OUTPUT_PIXELS } from './ai.js';
 import { keysFrom, paddedKey, withStore } from './store.js';
-import { inputSize, planSections, tileCount, TILE_PAD } from './tile.js';
+import { inputSize, planSections, SECTION_ROW, TILE_PAD } from './tile.js';
 
 const JOB_KEY = 'job';
 const FILE_PREFIX = 'jobfile:';
-export const SECTION_PREFIX = 'section:';
+const SECTION_ROOT = 'section:';
+/** Names the section plan, so sections stored by an app version with another plan are not mixed in. */
+const SECTION_PREFIX = `${SECTION_ROOT}${SECTION_ROW}:`;
 const RECORD_KEY = 'aiRun';
 
 export async function saveJob(settings, files) {
@@ -42,7 +44,7 @@ export async function finishPhoto(index) {
 export async function dropJob() {
   localStorage.removeItem(RECORD_KEY);
   await withStore('readwrite', (store) => store.delete(JOB_KEY)).catch(() => {});
-  for (const prefix of [FILE_PREFIX, SECTION_PREFIX]) {
+  for (const prefix of [FILE_PREFIX, SECTION_ROOT]) {
     await withStore('readwrite', (store) => store.delete(keysFrom(prefix))).catch(() => {});
   }
 }
@@ -61,8 +63,16 @@ function writeRecord() {
   }
 }
 
-export function startRecord(engine, threads) {
-  record = { engine, threads, started: Date.now(), hidden: document.hidden };
+/** @param {{ backend: string, threads: number }} info from AiEnhancer.load */
+export function startRecord(engine, { backend, threads }) {
+  record = { engine, backend, threads, started: Date.now(), hidden: document.hidden };
+  writeRecord();
+}
+
+/** Call when a run changes to another engine. */
+export function noteEngine(engine, { backend, threads }) {
+  if (!record || record.engine === engine) return;
+  Object.assign(record, { engine, backend, threads });
   writeRecord();
 }
 
@@ -89,13 +99,14 @@ window.addEventListener('pagehide', () => {
   writeRecord();
 });
 
-/** True when the page died in view during a run with several threads. */
-export function diedWithThreads() {
+/** What to avoid next time when the page died in view during a run: 'gpu', 'threads' or null. */
+export function crashSuspect() {
   try {
     const last = JSON.parse(localStorage.getItem(RECORD_KEY));
-    return last?.threads > 1 && !last.left && !last.hidden;
+    if (!last || last.left || last.hidden) return null;
+    return last.backend === 'webgpu' ? 'gpu' : last.threads > 1 ? 'threads' : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -116,14 +127,20 @@ export function describeStop() {
 
 // ---- Sections ----
 
+/** iOS may take the GPU away from a page in the background, where a retry would fail too. */
+function untilVisible() {
+  if (!document.hidden) return Promise.resolve();
+  return new Promise((resolve) => document.addEventListener('visibilitychange', resolve, { once: true }));
+}
+
 /**
- * Runs AI on one photo in sections, storing each. On the GPU it restarts the AI worker between them, so
- * memory the worker holds on to cannot build up. Sections already stored for this photo are skipped. Closes the bitmap.
- * @param {{ onProgress: (p: { done: number, total: number, etaMs: number }) => void, isCancelled: () => boolean }} hooks
+ * Runs AI on one photo in sections, storing each. Sections already stored for this photo are skipped.
+ * A section that fails twice on the GPU moves the rest of the photo to the CPU. Closes the bitmap.
+ * @param {{ onProgress: (p: { done: number, total: number, etaMs: number }) => void, onEngine: (info: object) => void, isCancelled: () => boolean }} hooks
+ *   done and total count pixels
  */
-export async function enhanceInSections(ai, bitmap, settings, index, { onProgress, isCancelled }) {
+export async function enhanceInSections(ai, bitmap, settings, index, { onProgress, onEngine, isCancelled }) {
   const { scale, strength, sharpen, version, variant, options } = settings;
-  const { tile, backend } = await ai.load(version, variant);
   const size = inputSize(bitmap.width, bitmap.height, scale, MAX_OUTPUT_PIXELS);
   let source = bitmap;
   if (size.resized) {
@@ -131,8 +148,8 @@ export async function enhanceInSections(ai, bitmap, settings, index, { onProgres
     bitmap.close();
   }
   const { width, height } = size;
-  const sections = planSections(width, height, tile, scale);
-  const total = tileCount(width, height, tile);
+  const sections = planSections(width, height, scale);
+  const total = width * height;
   const stored = new Set(await withStore('readonly', (store) => store.getAllKeys(keysFrom(paddedKey(SECTION_PREFIX, index)))));
   const started = performance.now();
   let done = 0;
@@ -141,22 +158,20 @@ export async function enhanceInSections(ai, bitmap, settings, index, { onProgres
   try {
     for (const [n, { y, height: h }] of sections.entries()) {
       const key = paddedKey(SECTION_PREFIX, index, n);
-      const tiles = tileCount(width, h, tile);
+      const pixels = width * h;
       if (stored.has(key)) {
-        done += tiles;
+        done += pixels;
         continue;
       }
       if (isCancelled()) throw Object.assign(new Error('cancelled'), { name: 'CancelError' });
-      // On the CPU a restart leaves thread memory behind, and memory stays level without it.
-      if (doneHere && backend === 'webgpu') ai.release();
 
       const top = Math.max(0, y - TILE_PAD);
       const run = async () => {
-        await ai.load(version, variant);
+        onEngine(await ai.load(version, variant));
         const crop = await createImageBitmap(source, 0, top, width, Math.min(height, y + h + TILE_PAD) - top);
         return ai.enhanceSection(crop, { scale, strength, sharpen, section: { top: y - top, height: h } }, (p) => {
-          const here = doneHere + p.done;
-          onProgress({ done: done + p.done, total, etaMs: ((performance.now() - started) / here) * (total - done - p.done) });
+          const part = (p.done / p.total) * pixels;
+          onProgress({ done: done + part, total, etaMs: ((performance.now() - started) / (doneHere + part)) * (total - done - part) });
         });
       };
       let result;
@@ -166,18 +181,26 @@ export async function enhanceInSections(ai, bitmap, settings, index, { onProgres
         if (e?.name === 'CancelError' || isCancelled()) throw e;
         // The worker may have crashed for lack of memory: try once more with a fresh one.
         ai.release();
-        result = await run();
+        await untilVisible();
+        try {
+          result = await run();
+        } catch (again) {
+          if (again?.name === 'CancelError' || isCancelled() || !ai.giveUpGpu(again)) throw again;
+          result = await run();
+        }
       }
       await withStore('readwrite', (store) => store.put({ y: y * scale, width: result.width, height: result.height, pixels: result.pixels }, key));
-      done += tiles;
-      doneHere += tiles;
+      done += pixels;
+      doneHere += pixels;
     }
   } finally {
     source.close();
   }
-  // A fresh worker without the model: joining needs memory for the whole photo.
-  if (backend === 'webgpu') ai.release();
+  // A fresh worker without the model: joining needs memory for the whole photo. Not on the CPU, where a
+  // restart leaves thread memory behind.
+  const onGpu = ai.info?.backend === 'webgpu';
+  if (onGpu) ai.release();
   const joined = await ai.join({ prefix: paddedKey(SECTION_PREFIX, index), width: width * scale, height: height * scale, options });
-  if (backend === 'webgpu') ai.release();
+  if (onGpu) ai.release();
   return { ...joined, resized: size.resized };
 }

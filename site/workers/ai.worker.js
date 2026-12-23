@@ -1,5 +1,6 @@
 // AI Enhance: runs the ONNX upscaler on one image at a time, in fixed-size padded tiles.
 import { crc32 } from '../lib/crc32.js';
+import { GpuModel } from '../lib/gpu-model.js';
 import { keysFrom, withStore } from '../lib/store.js';
 import { downscale, inputSize, mirror, sharpen, TILE_PAD } from '../lib/tile.js';
 
@@ -8,7 +9,8 @@ const MODELS_DIR = new URL('../models/', import.meta.url);
 const MODEL_CACHE = 'models';
 
 let ort = null;
-let session = null;
+let device = null; // for GpuModel only
+let model = null; // { run(input), release() }
 let loaded = null; // { version, variant, backend, file, tile, modelScale, threads, lowMemory }
 let cancelledJob = null;
 
@@ -34,8 +36,18 @@ self.onmessage = async ({ data }) => {
   }
 };
 
-async function pickBackend(cpuOnly) {
-  if (cpuOnly || !self.navigator.gpu) return { backend: 'wasm', f16: false };
+async function openDevice() {
+  const adapter = await self.navigator.gpu?.requestAdapter();
+  if (!adapter) throw new Error('no GPU access');
+  return adapter.requestDevice({ requiredFeatures: adapter.features.has('shader-f16') ? ['shader-f16'] : [] });
+}
+
+async function pickBackend(engine) {
+  if (engine === 'gpu-model') {
+    device ??= await openDevice();
+    return { backend: 'webgpu', f16: device.features.has('shader-f16') };
+  }
+  if (engine === 'cpu' || !self.navigator.gpu) return { backend: 'wasm', f16: false };
   try {
     const adapter = await self.navigator.gpu.requestAdapter();
     if (adapter) return { backend: 'webgpu', f16: adapter.features.has('shader-f16') };
@@ -72,47 +84,67 @@ async function fetchVerified(file) {
 
 /**
  * variant names an entry in version.variants; versions without it use their main model.
- * limits: { lowMemory, cpuOnly, maxThreads }, see AiEnhancer.load.
+ * limits: { lowMemory, engine, maxThreads }, see AiEnhancer.load. engine is 'gpu-model' (our own GPU code),
+ * 'cpu', or 'auto' (ONNX Runtime on the GPU if there is one).
  */
-async function loadModel(version, variant, { lowMemory, cpuOnly, maxThreads }) {
+async function loadModel(version, variant, { lowMemory, engine, maxThreads }) {
   if (loaded?.version === version.id && loaded.variant === variant) return loaded;
-  const { backend, f16 } = await pickBackend(cpuOnly);
-  await loadRuntime(backend, maxThreads);
+  const { backend, f16 } = await pickBackend(engine);
+  if (engine !== 'gpu-model') await loadRuntime(backend, maxThreads);
   // fp16 needs the shader-f16 GPU feature; the fp32 file works everywhere.
   const files = version.variants?.[variant] ?? version.files;
   const file = backend === 'webgpu' && f16 ? files.webgpu : files.wasm;
-  await session?.release();
-  session = null;
+  await model?.release();
+  model = null;
   loaded = null;
   const info = {
     lowMemory,
+    engine,
     source: file,
     version: version.id,
     variant,
     backend,
     file: file.path,
     // Measured on an Intel Gen12 iGPU: 512 px tiles were only 8% faster per pixel and waste more at edges.
-    // Phones get 128: slower, but the model's working memory shrinks with the tile.
-    tile: lowMemory ? 128 : backend === 'webgpu' ? 256 : 192,
+    // Phones get 128: slower, but ONNX Runtime's working memory shrinks with the tile.
+    // GpuModel needs little: 256 ran a 12 MP photo on an iPhone SE 2022, 23% faster than 128.
+    tile: engine === 'gpu-model' ? 256 : lowMemory ? 128 : backend === 'webgpu' ? 256 : 192,
     modelScale: version.scale,
     threads: backend === 'wasm' ? ort.env.wasm.numThreads : 0,
   };
-  await openSession(info);
+  await openModel(info);
   loaded = info;
   return loaded;
 }
 
-async function openSession({ source, backend, tile }) {
-  session = await ort.InferenceSession.create(await fetchVerified(source), {
+async function openModel({ source, engine, backend, tile }) {
+  const S = tile + 2 * TILE_PAD;
+  if (engine === 'gpu-model') {
+    const gpu = new GpuModel(device, await fetchVerified(source));
+    await gpu.prepare(S);
+    model = { run: (input) => gpu.run(input), release: () => gpu.destroy() };
+  } else {
+    model = await openOrt(source, backend, S);
+  }
+  // The first WebGPU run compiles the shaders; doing it here keeps time estimates honest.
+  if (backend === 'webgpu') await model.run(new Float32Array(3 * S * S));
+}
+
+async function openOrt(source, backend, S) {
+  const session = await ort.InferenceSession.create(await fetchVerified(source), {
     executionProviders: backend === 'webgpu' ? ['webgpu'] : ['wasm'],
     graphOptimizationLevel: 'all',
   });
-  // The first WebGPU run compiles the shaders; doing it here keeps time estimates honest.
-  if (backend === 'webgpu') {
-    const S = tile + 2 * TILE_PAD;
-    const results = await session.run({ [session.inputNames[0]]: new ort.Tensor('float32', new Float32Array(3 * S * S), [1, 3, S, S]) });
-    results[session.outputNames[0]].dispose?.();
-  }
+  return {
+    async run(input) {
+      const results = await session.run({ [session.inputNames[0]]: new ort.Tensor('float32', input, [1, 3, S, S]) });
+      const tensor = results[session.outputNames[0]];
+      const data = await tensor.getData();
+      tensor.dispose?.();
+      return data;
+    },
+    release: () => session.release(),
+  };
 }
 
 class CancelError extends Error {
@@ -130,7 +162,7 @@ class CancelError extends Error {
  */
 async function enhance({ id, bitmap, scale, strength, sharpenAmount, maxOutputPixels, options, section }) {
   if (!loaded) throw new Error('model not loaded');
-  if (!session) await openSession(loaded);
+  if (!model) await openModel(loaded);
   const { tile, modelScale } = loaded;
   const size = section ? { width: bitmap.width, height: bitmap.height, resized: false } : inputSize(bitmap.width, bitmap.height, scale, maxOutputPixels);
   const W = size.width;
@@ -188,11 +220,7 @@ async function enhance({ id, bitmap, scale, strength, sharpenAmount, maxOutputPi
           }
         }
 
-        const feeds = { [session.inputNames[0]]: new ort.Tensor('float32', input, [1, 3, S, S]) };
-        const results = await session.run(feeds);
-        const tensor = results[session.outputNames[0]];
-        const data = await tensor.getData();
-        tensor.dispose?.();
+        const data = await model.run(input);
 
         // Shrinking and sharpening run on the padded tile, so tile edges leave no seams.
         const shrink = modelScale / scale;
@@ -233,8 +261,8 @@ async function enhance({ id, bitmap, scale, strength, sharpenAmount, maxOutputPi
     // Encoding is the memory peak, and Safari reloaded the page here: drop everything no longer needed first.
     bitmap.close();
     if (loaded.lowMemory) {
-      await session.release();
-      session = null;
+      await model.release();
+      model = null;
     }
     const blob = await out.convertToBlob({ type: options.type, quality: options.quality });
     const crc = crc32(new Uint8Array(await blob.arrayBuffer()));

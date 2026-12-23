@@ -3,7 +3,7 @@ import { decode, fitWithin } from './lib/process.js';
 import { dropThumbnails, lazyThumbnail } from './lib/thumbs.js';
 import { inputSize, tileCount } from './lib/tile.js';
 import { visibleArea } from './lib/view.js';
-import { describeStop, diedWithThreads, dropJob, endRecord, enhanceInSections, finishPhoto, loadJob, noteProgress, saveJob, startRecord } from './lib/resume.js';
+import { crashSuspect, describeStop, dropJob, endRecord, enhanceInSections, finishPhoto, loadJob, noteEngine, noteProgress, saveJob, startRecord } from './lib/resume.js';
 import { createRunner } from './lib/runner.js';
 import { isIOS, isMobile } from './lib/device.js';
 import { initFeedback, sendRating } from './lib/feedback.js';
@@ -658,10 +658,12 @@ function setJob(job) {
 
 async function offerResume() {
   if (!isIOS) return;
+  const suspect = crashSuspect();
+  if (suspect === 'gpu') state.ai.giveUpGpu('the page crashed during the last run');
+  else if (suspect === 'threads') state.ai.maxThreads = 1;
   const job = await loadJob();
   if (!job || state.running || state.items.length) return;
   const stop = describeStop();
-  if (diedWithThreads()) state.ai.maxThreads = 1;
   setJob(job);
   setStatus(`The last AI run ${stop || 'was cut off'}. The finished part is still here.`);
 }
@@ -801,7 +803,7 @@ async function processAll({ resume = false } = {}) {
         await saveJob(settings, items.map((item) => item.file)).catch(() => dropJob());
       }
     }
-    if (inSections) startRecord(backendLabel(aiInfo), aiInfo.threads);
+    if (inSections) startRecord(backendLabel(aiInfo), aiInfo);
     const startedAt = performance.now();
     setStatus(`Processing ${plural(items.length, 'photo')} with ${where}...`);
 
@@ -821,8 +823,12 @@ async function processAll({ resume = false } = {}) {
             setItemStatus(item, 'enhancing', `${Math.round((p.done / p.total) * 100)}%`);
             setStatus(`${progressText()}; AI on ${item.file.name}: ${Math.round((p.done / p.total) * 100)}%, about ${durationText(p.etaMs)} left`);
           };
+          const onEngine = (info) => {
+            noteEngine(backendLabel(info), info);
+            if (info.backend === 'wasm' && state.ai.gpuProblem) notes.add(`the GPU did not work (${state.ai.gpuProblem}), so AI used the slower CPU`);
+          };
           result = inSections
-            ? await enhanceInSections(state.ai, adjusted.bitmap, { ...ai, options }, item.jobIndex, { onProgress, isCancelled: () => state.cancelRequested })
+            ? await enhanceInSections(state.ai, adjusted.bitmap, { ...ai, options }, item.jobIndex, { onProgress, onEngine, isCancelled: () => state.cancelRequested })
             : await state.ai.enhance(adjusted.bitmap, { ...ai, options }, onProgress);
           if (result.resized || (isMobile && adjusted.resized)) notes.add(`some photos were reduced before AI to keep results under ${megapixels(MAX_OUTPUT_PIXELS)} MP`);
           else if (adjusted.resized) notes.add("some photos were downscaled to fit this device's limits");
@@ -849,7 +855,10 @@ async function processAll({ resume = false } = {}) {
           setItemStatus(item, 'failed', errorText(e));
         }
       } finally {
-        if (inSections) await finishPhoto(item.jobIndex);
+        if (inSections) {
+          await finishPhoto(item.jobIndex);
+          state.ai.retryGpu();
+        }
         done++;
         els.progress.value = done;
         if (!state.cancelRequested) setStatus(`${progressText()}...`);
@@ -988,7 +997,7 @@ function updateAiUi() {
   }
   const { info } = state.ai;
   if (info) notes.push(`Runs on ${backendLabel(info)}.`);
-  if (isIOS) notes.push('iPhone and iPad use the CPU, which is slower, because the GPU makes Safari run out of memory.');
+  if (state.ai.gpuProblem) notes.push(`The GPU did not work (${state.ai.gpuProblem}), so AI runs on the CPU, which is much slower.`);
   else if (info?.backend === 'wasm') notes.push(`Without WebGPU it is slower${info.threads > 1 ? '' : ', and single-threaded until the next page load'}.`);
   els.aiNote.textContent = notes.join(' ');
 }
@@ -1028,7 +1037,7 @@ async function tryAi(at) {
   updateQueueUi();
   let before;
   try {
-    const info = await loadAi(ai);
+    let info = await loadAi(ai);
     setStatus(`Trying ${ai.label} on ${file.name}...`);
     state.runner ??= createRunner();
     const runner = await state.runner;
@@ -1039,7 +1048,15 @@ async function tryAi(at) {
     const y = Math.round(Math.min(height - h, Math.max(0, point.y * height - h / 2)));
     before = await createImageBitmap(bitmap, x, y, w, h);
     bitmap.close();
-    const result = await state.ai.enhance(await createImageBitmap(before), { ...ai, options: { type: 'image/png' } });
+    const run = async () => state.ai.enhance(await createImageBitmap(before), { ...ai, options: { type: 'image/png' } });
+    let result;
+    try {
+      result = await run();
+    } catch (e) {
+      if (!state.ai.giveUpGpu(e)) throw e;
+      info = await loadAi(ai);
+      result = await run();
+    }
     const after = await createImageBitmap(result.blob);
 
     drawTo(els.tryBefore, before, after.width, after.height);

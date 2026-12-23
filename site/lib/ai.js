@@ -56,7 +56,7 @@ export function saveVersionChoice(id, manifest) {
 export function prefetchNewVersion(manifest) {
   const current = manifest.versions.find((v) => v.id === manifest.current);
   if (!current || !localStorage.getItem(USED_KEY) || localStorage.getItem(SEEN_KEY) === current.id) return;
-  const file = navigator.gpu && !isIOS ? current.files.webgpu : current.files.wasm;
+  const file = navigator.gpu ? current.files.webgpu : current.files.wasm;
   const run = () =>
     fetch(new URL(file.path, MANIFEST_URL))
       .then((r) => r.ok && r.arrayBuffer())
@@ -72,6 +72,29 @@ export class AiEnhancer {
   info = null;
   /** Set to 1 after a run with more threads failed or was cut off. */
   maxThreads = 4;
+  /** iPhone and iPad: why AI runs on the CPU although there is a GPU, or null. */
+  gpuProblem = null;
+  #gpuFailures = 0;
+
+  /**
+   * iPhone and iPad: moves AI to the CPU until retryGpu(). Returns false if it was not on the GPU.
+   * @param {unknown} reason
+   */
+  giveUpGpu(reason) {
+    if (!isIOS || !navigator.gpu || this.gpuProblem) return false;
+    // Only the start: browsers add several lines of detail.
+    this.gpuProblem = (reason instanceof Error ? reason.message : String(reason)).split(/[\r\n]/)[0].slice(0, 100);
+    this.#gpuFailures++;
+    this.release();
+    return true;
+  }
+
+  /** Lets the next photo use the GPU again, unless it keeps failing. */
+  retryGpu() {
+    if (!this.gpuProblem || this.#gpuFailures > 1) return;
+    this.gpuProblem = null;
+    this.release();
+  }
 
   #ensureWorker() {
     if (this.#worker) return this.#worker;
@@ -125,17 +148,27 @@ export class AiEnhancer {
   async load(version, variant) {
     if (this.info?.version === version.id && this.info.variant === variant) return this.info;
     this.info = null;
-    // Not the GPU on iPhone and iPad: its engine file (Asyncify) makes Safari 26 run out of memory while
-    // optimizing it, and the page reloads. See https://bugs.webkit.org/show_bug.cgi?id=304810
-    const load = () => this.#call({ type: 'load', version, variant, limits: { lowMemory: isMobile, cpuOnly: isIOS, maxThreads: this.maxThreads } });
+    // Not ONNX Runtime's GPU build on iPhone and iPad: its file (Asyncify) makes Safari 26 run out of memory
+    // while optimizing it, and the page reloads. See https://bugs.webkit.org/show_bug.cgi?id=304810
+    const load = (engine) => this.#call({ type: 'load', version, variant, limits: { lowMemory: isMobile, engine, maxThreads: this.maxThreads } });
+    if (isIOS && navigator.gpu && !this.gpuProblem) {
+      try {
+        this.info = await load('gpu-model');
+        localStorage.setItem(USED_KEY, '1');
+        return this.info;
+      } catch (e) {
+        this.giveUpGpu(e);
+      }
+    }
+    const engine = isIOS ? 'cpu' : 'auto';
     try {
-      this.info = await load();
+      this.info = await load(engine);
     } catch (e) {
       if (!isIOS || this.maxThreads === 1) throw e;
       // Threads need a large shared memory block, which the phone may refuse.
       this.maxThreads = 1;
       this.release();
-      this.info = await load();
+      this.info = await load(engine);
     }
     localStorage.setItem(USED_KEY, '1');
     return this.info;

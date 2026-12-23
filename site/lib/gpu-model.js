@@ -1,6 +1,6 @@
 // Runs our AI model (SRVGGNetCompact, see training/model.py) on the GPU without ONNX Runtime, whose WebGPU
 // build makes Safari run out of memory. The model is only 3x3 convolutions with PReLU, a pixel shuffle and
-// a skip connection. Weights come from the same ONNX files. Used by gpu-test.html only for now.
+// a skip connection. Weights come from the same ONNX files. The app uses it on iPhone and iPad.
 
 // ---- Reading the ONNX file ----
 
@@ -187,9 +187,25 @@ export class GpuModel {
     return buffer;
   }
 
+  /** Rejects on GPU errors, which otherwise only reach the console and leave black tiles. */
+  async #checked(work) {
+    const device = this.#device;
+    const kinds = ['validation', 'out-of-memory'];
+    for (const kind of kinds) device.pushErrorScope(kind);
+    const [outcome] = await Promise.allSettled([work()]);
+    const errors = await Promise.all(kinds.map(() => device.popErrorScope().catch(() => null)));
+    const error = errors.find(Boolean);
+    if (error) throw new Error(error.message || 'out of GPU memory');
+    if (outcome.status === 'rejected') throw outcome.reason;
+    return outcome.value;
+  }
+
   /** Compiles for square tiles of this many pixels, padding included. */
   async prepare(size) {
-    if (this.#tile?.size === size) return;
+    if (this.#tile?.size !== size) await this.#checked(() => this.#prepare(size));
+  }
+
+  async #prepare(size) {
     this.#dropTile();
     const device = this.#device;
     const buffers = [];
@@ -234,7 +250,11 @@ export class GpuModel {
   }
 
   /** @param {Float32Array} input planar RGB, 0..1, of the prepared size. Resolves with planar RGB four times as wide. */
-  async run(input) {
+  run(input) {
+    return this.#checked(() => this.#run(input));
+  }
+
+  async #run(input) {
     const device = this.#device;
     const { size, steps, photo, output, readback } = this.#tile;
     device.queue.writeBuffer(photo, 0, input);

@@ -2,7 +2,9 @@
 const MAX_EDGE = 16384;
 /** Pixels around each tile that the model sees but that are cut from its output. */
 export const TILE_PAD = 16;
-const SECTION_TILES = 96;
+/** Section heights are multiples of this, so every engine's tile size (128 or 256) fits the same plan. */
+export const SECTION_ROW = 256;
+const SECTION_TILES = 24;
 const SECTION_BYTES = 8e6;
 
 /** Largest input size whose output (scale times larger) stays within maxOutputPixels and the canvas edge limit. */
@@ -19,10 +21,11 @@ export function mirror(index, length) {
 }
 
 /**
- * Splits an image into full-width sections of whole tile rows: about 96 tiles, and about 8 MB of output.
+ * Splits an image into full-width sections of whole rows of SECTION_ROW: at most about 1.5 MP, and about 8 MB of output.
  * @returns {{ y: number, height: number }[]} in input pixels
  */
-export function planSections(width, height, tile, scale) {
+export function planSections(width, height, scale) {
+  const tile = SECTION_ROW;
   const rowBytes = width * scale * tile * scale * 4;
   const rows = Math.max(1, Math.floor(Math.min(SECTION_TILES / Math.ceil(width / tile), SECTION_BYTES / rowBytes)));
   const sections = [];
