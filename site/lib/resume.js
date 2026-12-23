@@ -2,6 +2,7 @@
 // A job keeps its settings, its unfinished photos and the finished sections of the current photo on
 // this device. Everything is deleted when the run ends, is discarded, or a new one starts.
 import { MAX_OUTPUT_PIXELS } from './ai.js';
+import { readPref, writePref } from './prefs.js';
 import { keysFrom, paddedKey, withStore } from './store.js';
 import { inputSize, planSections, SECTION_ROW, TILE_PAD } from './tile.js';
 
@@ -42,7 +43,7 @@ export async function finishPhoto(index) {
 }
 
 export async function dropJob() {
-  localStorage.removeItem(RECORD_KEY);
+  writePref(RECORD_KEY, null);
   await withStore('readwrite', (store) => store.delete(JOB_KEY)).catch(() => {});
   for (const prefix of [FILE_PREFIX, SECTION_ROOT]) {
     await withStore('readwrite', (store) => store.delete(keysFrom(prefix))).catch(() => {});
@@ -56,11 +57,7 @@ let written = 0;
 
 function writeRecord() {
   written = Date.now();
-  try {
-    localStorage.setItem(RECORD_KEY, JSON.stringify(record));
-  } catch {
-    // Storage is full: the record is only a hint.
-  }
+  writePref(RECORD_KEY, JSON.stringify(record));
 }
 
 /** @param {{ backend: string, threads: number }} info from AiEnhancer.load */
@@ -84,7 +81,7 @@ export function noteProgress(name, percent) {
 
 export function endRecord() {
   record = null;
-  localStorage.removeItem(RECORD_KEY);
+  writePref(RECORD_KEY, null);
 }
 
 document.addEventListener('visibilitychange', () => {
@@ -102,7 +99,7 @@ window.addEventListener('pagehide', () => {
 /** What to avoid next time when the page died in view during a run: 'gpu', 'threads' or null. */
 export function crashSuspect() {
   try {
-    const last = JSON.parse(localStorage.getItem(RECORD_KEY));
+    const last = JSON.parse(readPref(RECORD_KEY));
     if (!last || last.left || last.hidden) return null;
     return last.backend === 'webgpu' ? 'gpu' : last.threads > 1 ? 'threads' : null;
   } catch {
@@ -114,7 +111,7 @@ export function crashSuspect() {
 export function describeStop() {
   let last;
   try {
-    last = JSON.parse(localStorage.getItem(RECORD_KEY));
+    last = JSON.parse(readPref(RECORD_KEY));
   } catch {
     return '';
   }

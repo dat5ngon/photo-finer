@@ -29,10 +29,12 @@ Then open http://localhost:8080. `serve.py` serves `site/` with the right MIME t
 - `site/lib/auto.js`: Auto's measurements and rules. `site/lib/styles.js`: saved styles. `site/lib/frame.js`: frame sizes and placement. `site/lib/caption.js`: text on the frame. `site/lib/exif.js`: reads author and camera details from JPEG files.
 - `site/lib/runner.js`: worker pool (cores - 1, at most 4, at most 2 on phones), with a main-thread fallback where workers cannot use WebGL2.
 - `site/lib/save.js`: folder saving (File System Access API, folder remembered in IndexedDB) and ZIP download.
+- `site/lib/prefs.js`: small remembered choices in localStorage, safe when the browser blocks it.
+- `site/app.webmanifest`, `site/icons/`: name and icon for Add to Home Screen.
 - `site/lib/store.js`: the one IndexedDB store, used by the page and the AI worker.
 - `site/lib/zip.js`, `site/lib/crc32.js`: a small store-only ZIP writer, used instead of JSZip because JPEG and WebP gain nothing from deflate and it avoids a dependency.
 - `site/lib/ai.js`, `site/workers/ai.worker.js`: AI Enhance. One worker, one photo at a time, fixed-size padded tiles (256 px on WebGPU, 192 px on WASM, 128 px with ONNX Runtime on phones) so WebGPU compiles its shaders once.
-- `site/lib/tile.js`, `site/lib/view.js`: pixel math for AI tiles and the 100% view; tests in `site-tests/`, run with `node --test site-tests/*.test.mjs`.
+- `site/lib/tile.js`, `site/lib/view.js`: pixel math for AI tiles and the 100% view; tests in `site-tests/`, run with `node --test site-tests/*.test.mjs` (the deployment runs them too, and stops when one fails).
 - `site/lib/gpu-model.js`: our own WebGPU version of the model, used on iPhone and iPad (see the notes). `site/gpu-test.html` is a test page, not linked from the app, that times it on a phone.
 - `site/lib/thumbs.js`: thumbnails, made one at a time as they scroll into view.
 - `site/models/`: published model versions and `manifest.json` (see `site/models/README.md`).
@@ -61,7 +63,8 @@ Then open http://localhost:8080. `serve.py` serves `site/` with the right MIME t
 - A frame adds canvas around the photo before its only encode: the photo's pixels are identical with and without it. It grows the image by at most a third, so a 12 MP photo stays under Safari's 16.7 MP canvas limit; larger photos may be reduced there. The 100% view leaves the frame out.
 - Frame text: ticked fields left empty come from each photo's EXIF data (JPEG only), typed text replaces it for all photos, and the title belongs to one photo. The app does not read the GPS position; a place name is typed by hand. Saved files carry no EXIF data themselves, as before. The author name is remembered in this browser.
 - The fitted preview renders a screen-sized copy, so Sharpen and Denoise look weaker there than in the saved file. The 100% view uses the full-size photo and the export shader; it holds the decoded photo in memory (about 48 MB for 12 MP) until you leave it.
-- Preview gestures: double-click zooms, a drag or the arrow keys move the zoomed photo, Escape leaves it, and a single click tries AI there when a mode is on.
+- See-through parts of PNG and WebP photos become white, as JPEG has no transparency.
+- Preview gestures: double-click or double-tap zooms, a drag or the arrow keys move the zoomed photo, Escape leaves it, and a single click tries AI there when a mode is on.
 - Folder saving never overwrites: a second run writes `name-enhanced-1.jpg` and so on.
 - Safari, and every browser on iPhone and iPad: nothing downloads by itself. The app keeps the finished bytes in page memory until they are saved and the next run starts, plus a copy in IndexedDB that survives a page reload (deleted after sharing, on Discard, or at the next run), and shows a Save button; on iPhone and iPad it opens the share sheet, with a plain download as the alternative. This avoids Safari's "WebKitBlobResource error 1", seen after AI runs; the exact cause is not confirmed. The AI worker is shut down after each batch there to free memory. See `site/lib/device.js`.
 - iPhone and iPad run AI in our own WebGPU shaders (`site/lib/gpu-model.js`), which read the same ONNX files. ONNX Runtime's GPU build needs Asyncify, and Safari on iOS 26 runs out of memory while optimizing that file (https://bugs.webkit.org/show_bug.cgi?id=304810, https://github.com/microsoft/onnxruntime/issues/26827): an iPhone SE 2022 crashed at the same point every time. On that iPhone our version took 2.0 minutes for a 12.3 MP photo, against about 18 minutes per photo on the CPU. Its results match the CPU's (48 dB PSNR or more in every mode).
@@ -69,7 +72,7 @@ Then open http://localhost:8080. `serve.py` serves `site/` with the right MIME t
 - AI runs on iPhone and iPad continue after a page reload (`site/lib/resume.js`). Each photo is processed in sections of at most about 1.5 MP, stored in IndexedDB as raw pixels; the unfinished photos and settings are stored too. A reload costs at most one section, and the result is byte-identical to an uninterrupted run on the same engine. All of it is deleted when the run ends, is discarded, or a new one starts. The status line then says where and how the run stopped.
 - Running the AI at half size was 4x faster but made clean and soft photos worse than no AI (25.4 and 26.0 dB PSNR for Finer).
 - The screen is kept awake while photos are processed, where the browser allows it.
-- Process runs only photos without a finished result for the current settings; when all are done the button says Process again. Results not saved yet stay available next to the new ones. On phones the button area hides once the results are shared, and returns when a setting changes or there is a message.
+- Process runs only photos without a finished result for the current settings; when all are done the button says Process again. Results not saved yet stay available next to the new ones. On phones the button area hides once the results are shared, and returns when a setting changes (after letting go of a slider) or there is a message.
 - ZIP mode keeps all results in memory until the batch ends; archives split at 1.5 GB.
-- Limits: 500 photos per list, 200 MB per file. HEIC and RAW files cannot be decoded by most browsers.
+- Limits: 500 photos per list, 200 MB per file. HEIC and RAW files cannot be decoded by most browsers; for HEIC the app says so.
 - To turn the Service Worker's cross-origin isolation off, set `ISOLATE = false` in `site/sw.js`.

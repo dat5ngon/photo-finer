@@ -21,6 +21,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         ".mjs": "text/javascript",
         ".wasm": "application/wasm",
         ".json": "application/json",
+        ".webmanifest": "application/manifest+json",
         ".onnx": "application/octet-stream",
     }
     mock_feedback = False
@@ -50,12 +51,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.wfile.write(payload)
 
 
+class Server(http.server.ThreadingHTTPServer):
+    request_queue_size = 128  # the default of 5 refuses connections when several browsers load the app at once
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     port = int(args[0]) if args else 8080
     Handler.mock_feedback = "--mock-feedback" in sys.argv
     handler = functools.partial(Handler, directory=str(SITE))
-    with http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) as server:
+    with Server(("127.0.0.1", port), handler) as server:
         print(f"Serving {SITE} at http://localhost:{port}{' with mock feedback' if Handler.mock_feedback else ''}", flush=True)
         server.serve_forever()
 

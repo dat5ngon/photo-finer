@@ -1,9 +1,10 @@
 import { Renderer, DEFAULT_PARAMS } from './gl/renderer.js';
-import { decode, fitWithin } from './lib/process.js';
+import { decode, decodeError, fitWithin, isHeic } from './lib/process.js';
 import { autoParams, withoutDetail } from './lib/auto.js';
 import { captionLines } from './lib/caption.js';
 import { readExif } from './lib/exif.js';
 import { hasWidths } from './lib/frame.js';
+import { readPref, writePref } from './lib/prefs.js';
 import { findStyle, loadStyles, MAX_STYLES, putStyle, sameParams, storeStyles } from './lib/styles.js';
 import { dropThumbnails, lazyThumbnail } from './lib/thumbs.js';
 import { inputSize, tileCount } from './lib/tile.js';
@@ -45,7 +46,8 @@ const ZIP_NAME = 'enhanced-photos';
 const AUTHOR_KEY = 'author';
 /** Frame texts that can come from the photo itself. */
 const PHOTO_TEXTS = ['author', 'camera', 'lens', 'settings', 'date'];
-const DOUBLE_CLICK_MS = 250;
+const DOUBLE_TAP_MS = 300;
+const DOUBLE_TAP_PX = 30;
 const PAN_STEP = 80;
 const AI_ABOUT = {
   off: 'Pick a mode to clean up photos with AI. Slower than the sliders.',
@@ -222,14 +224,14 @@ function resetSlider(slider) {
   slider.value = String(DEFAULT_PARAMS[slider.id]);
 }
 
-/** Call after the sliders were set by code. */
-function slidersChanged() {
+/** Call after the sliders changed. @param {boolean} [dragging] see refreshSaved */
+function slidersChanged(dragging = false) {
   readParams();
   updateOutputs();
   updateOverlap();
   updateStyles();
   scheduleRender();
-  refreshSaved();
+  refreshSaved(dragging);
 }
 
 function showParams(params) {
@@ -423,15 +425,18 @@ function settingsKey(item) {
   return JSON.stringify({ params: jobParams(), frame: frame && { ...frame, title: item.title }, type: els.format.value, quality: els.quality.value, ai });
 }
 
-/** Switches photos between Saved and Changed as the settings move away from, or back to, what was saved. */
-function refreshSaved() {
+/**
+ * Switches photos between Saved and Changed as the settings move away from, or back to, what was saved.
+ * @param {boolean} [dragging] keeps a hidden button area hidden, so it does not cover the slider in use
+ */
+function refreshSaved(dragging = false) {
   if (state.running) return;
   for (const item of state.items) {
     if (item.status !== 'saved' && item.status !== 'changed') continue;
     if (item.savedKey === settingsKey(item)) setItemStatus(item, 'saved', item.savedName);
     else setItemStatus(item, 'changed', 'settings changed since it was saved');
   }
-  updateProcessButton();
+  updateProcessButton(dragging);
 }
 
 /** Photos without a finished result for the current settings: what Process runs. */
@@ -439,14 +444,14 @@ function unfinishedItems() {
   return state.items.filter((item) => !((item.status === 'saved' || item.status === 'ready') && item.savedKey === settingsKey(item)));
 }
 
-function updateProcessButton() {
+function updateProcessButton(dragging = false) {
   if (state.running) return;
   const n = state.items.length;
   const todo = unfinishedItems();
   const allNew = todo.length < n && todo.every((item) => item.status === 'queued');
   els.process.textContent = !n ? 'Process photos' : todo.length ? `Process ${plural(todo.length, allNew ? 'new photo' : 'photo')}` : 'Process again';
   els.process.classList.toggle('primary', !state.results?.unsaved && (n === 0 || todo.length > 0));
-  els.actionBar.classList.toggle('idle', n > 0 && !todo.length);
+  if (!dragging) els.actionBar.classList.toggle('idle', n > 0 && !todo.length);
 }
 
 function showSection(name) {
@@ -489,7 +494,7 @@ function addFiles(fileList) {
   let overLimit = 0;
 
   for (const file of fileList) {
-    if (!file.type.startsWith('image/')) {
+    if (!file.type.startsWith('image/') && !isHeic(file)) {
       notImages++;
       continue;
     }
@@ -634,7 +639,7 @@ async function showPreview(item, quiet) {
     endZoom();
     els.preview.hidden = true;
     els.zoom.hidden = true;
-    setStatus(`Cannot preview ${file.name}: ${errorText(e)}`, true);
+    setStatus(`Cannot preview ${file.name}: ${decodeError(file, e).message}`, true);
     return;
   }
 
@@ -1351,20 +1356,45 @@ function setBypass(on) {
 
 // ---- Events ----
 
+/** Clicks and double clicks. Double taps are counted here: Safari on iPhone may not report them, and sliders get no click from a tap. */
+function onTaps(target, { single, double }) {
+  let last = null; // touch only
+  let handled = false;
+  target.addEventListener('pointerdown', (event) => {
+    handled = false;
+    if (event.pointerType !== 'touch') return;
+    const { timeStamp: time, clientX: x, clientY: y } = event;
+    last = { time, x, y, second: Boolean(last) && time - last.time < DOUBLE_TAP_MS && Math.hypot(x - last.x, y - last.y) < DOUBLE_TAP_PX };
+  });
+  target.addEventListener('pointerup', (event) => {
+    if (!last?.second) return;
+    last = null;
+    handled = true; // the click that may follow
+    double(event);
+  });
+  target.addEventListener('click', (event) => {
+    if (handled) return;
+    if (event.detail === 2) double(event);
+    else if (event.detail < 2) single?.(event);
+  });
+}
+
 els.controls.addEventListener('input', (event) => {
   if (sliders.includes(event.target)) {
     leaveAuto();
-    slidersChanged();
+    slidersChanged(true);
     return;
   }
   updateOutputs();
-  refreshSaved();
+  refreshSaved(event.target.type === 'range');
 });
 for (const slider of sliders) {
-  slider.addEventListener('dblclick', () => {
-    leaveAuto();
-    resetSlider(slider);
-    slidersChanged();
+  onTaps(slider.closest('.control'), {
+    double: () => {
+      leaveAuto();
+      resetSlider(slider);
+      slidersChanged();
+    },
   });
 }
 els.controls.addEventListener('submit', (event) => event.preventDefault());
@@ -1418,7 +1448,7 @@ els.frameText.addEventListener('input', (event) => {
     const box = $(id.replace('text-', 'show-'));
     if (box) box.checked = true;
   }
-  if (id === 'text-author') localStorage.setItem(AUTHOR_KEY, value);
+  if (id === 'text-author') writePref(AUTHOR_KEY, value);
   updateFrame();
 });
 els.aiTry.addEventListener('click', () => tryAi());
@@ -1426,19 +1456,22 @@ els.aiTry.addEventListener('click', () => tryAi());
 // Preview: double-click zooms, a drag moves the zoomed photo, a single click tries AI there when a mode is on.
 let clickTimer = 0;
 let drag = null;
-els.preview.addEventListener('click', (event) => {
-  clearTimeout(clickTimer);
-  if (els.aiTry.disabled || event.detail > 1 || drag?.moved) return;
-  const point = photoPoint(event);
-  clickTimer = setTimeout(() => {
-    state.tryPoint = point;
-    tryAi(point);
-  }, DOUBLE_CLICK_MS);
-});
-els.preview.addEventListener('dblclick', (event) => {
-  clearTimeout(clickTimer);
-  if (state.zoom) zoomOut();
-  else zoomIn(photoPoint(event));
+onTaps(els.preview, {
+  single(event) {
+    clearTimeout(clickTimer);
+    if (els.aiTry.disabled || drag?.moved) return;
+    const point = photoPoint(event);
+    clickTimer = setTimeout(() => {
+      state.tryPoint = point;
+      tryAi(point);
+    }, DOUBLE_TAP_MS);
+  },
+  double(event) {
+    clearTimeout(clickTimer);
+    if (drag?.moved) return;
+    if (state.zoom) zoomOut();
+    else zoomIn(photoPoint(event));
+  },
 });
 els.preview.addEventListener('pointerdown', (event) => {
   drag = null;
@@ -1504,7 +1537,7 @@ els.tabs.addEventListener('click', (event) => {
   if (event.target.dataset.show) showSection(event.target.dataset.show);
 });
 // After the per-control handlers, which may adjust other AI fields.
-els.controls.addEventListener('change', refreshSaved);
+els.controls.addEventListener('change', () => refreshSaved());
 window.addEventListener('beforeunload', (event) => {
   if (state.running || state.results?.unsaved) event.preventDefault();
 });
@@ -1555,9 +1588,15 @@ if (!canPickFolder) {
   els.saveMode.querySelector('option[value="folder"]').remove();
   els.saveMode.value = 'zip';
 }
-if (isMobile) els.aiScale.value = '2';
+if (!document.createElement('canvas').toDataURL('image/webp').startsWith('data:image/webp')) {
+  els.format.querySelector('option[value="image/webp"]').remove(); // it would save PNG instead
+}
+if (isMobile) {
+  els.aiScale.value = '2';
+  $('reset-hint').textContent = "Double-tap a slider's name to reset it.";
+}
 updateOutputs();
-$('text-author').value = localStorage.getItem(AUTHOR_KEY) ?? '';
+$('text-author').value = readPref(AUTHOR_KEY) ?? '';
 updateFrame();
 listStyles();
 updateFolderUi();
@@ -1583,7 +1622,7 @@ async function refreshForThreads() {
 }
 
 if ('serviceWorker' in navigator) {
-  refreshForThreads();
+  refreshForThreads().catch(() => {}); // without it AI still works, only slower
   navigator.serviceWorker.register('sw.js').catch((e) => setStatus(`Offline support is off: ${errorText(e)}`, true));
 }
 restoreResults(ZIP_NAME).then((files) => {

@@ -12,9 +12,9 @@ export function extensionFor(type) {
   return EXTENSIONS[type] ?? 'img';
 }
 
-/** "My photo.HEIC" -> "My_photo-enhanced.jpg"; keeps names safe for every file system. */
+/** "My photo.HEIC" -> "My_photo-enhanced.jpg"; keeps letters of any language, and is safe for every file system. */
 export function outputName(originalName, type) {
-  const base = originalName.replace(/\.[^.]+$/, '').replace(/[^\w.-]+/g, '_').slice(0, 100) || 'photo';
+  const base = [...originalName.normalize('NFC').replace(/\.[^.]+$/, '').replace(/[^\p{L}\p{M}\p{N}_.-]+/gu, '_')].slice(0, 60).join('') || 'photo';
   return `${base}-enhanced.${extensionFor(type)}`;
 }
 

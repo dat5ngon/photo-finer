@@ -6,7 +6,12 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <title>Photo Finer</title>
-  <link rel="icon" href="data:,">
+  <meta name="description" content="Enhance photos in your browser with sliders, frames and AI. Photos never leave your device.">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#18181b" media="(prefers-color-scheme: dark)">
+  <link rel="icon" type="image/png" href="icons/icon-180.png">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="manifest" href="app.webmanifest">
   <link rel="stylesheet" href="style.css">
   <script type="module" src="app.js"></script>
 </head>
@@ -76,7 +81,7 @@
           <label for="denoise">Denoise <output for="denoise"></output></label>
           <input id="denoise" name="denoise" type="range" min="0" max="1" step="0.01" value="0">
         </div>
-        <p class="hint">Double-click a slider to reset it.</p>
+        <p id="reset-hint" class="hint">Double-click a slider to reset it.</p>
         <div class="row">
           <label for="frame">Frame</label>
           <select id="frame">

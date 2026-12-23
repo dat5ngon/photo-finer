@@ -24,6 +24,7 @@ const APP_FILES = [
   'lib/feedback.js',
   'lib/frame.js',
   'lib/gpu-model.js',
+  'lib/prefs.js',
   'lib/process.js',
   'lib/resume.js',
   'lib/runner.js',
@@ -38,6 +39,9 @@ const APP_FILES = [
   'workers/ai.worker.js',
   'models/manifest.json',
   'config.json',
+  'app.webmanifest',
+  'icons/icon-180.png',
+  'icons/icon-512.png',
 ];
 
 self.addEventListener('install', (event) => {
@@ -98,7 +102,8 @@ async function cacheFirst(request, cacheName) {
 async function networkFirst(request, cacheName, onFresh) {
   const cache = await caches.open(cacheName);
   try {
-    const response = await fetch(request);
+    // no-cache: GitHub Pages lets browsers reuse files for 10 minutes, which mixed old and new files after an update.
+    const response = await fetch(request.url, { cache: 'no-cache' });
     if (response.ok) {
       const key = new URL(request.url);
       key.search = '';

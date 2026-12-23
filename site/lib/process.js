@@ -86,7 +86,7 @@ export async function decode(file, maxEdge, maxArea, inspect) {
     // Browsers apply the EXIF orientation by default.
     full = await createImageBitmap(file);
   } catch (e) {
-    throw new Error(`cannot decode this file (${e instanceof Error ? e.message : String(e)})`);
+    throw decodeError(file, e);
   }
   try {
     inspect?.(full);
@@ -107,6 +107,17 @@ export async function decode(file, maxEdge, maxArea, inspect) {
   } finally {
     full.close();
   }
+}
+
+/** Why a photo did not open, in words that help. */
+export function decodeError(file, e) {
+  if (isHeic(file)) return new Error('this browser cannot open HEIC photos. Use Safari, or save the photo as JPEG first');
+  return new Error(`cannot decode this file (${e instanceof Error ? e.message : String(e)})`);
+}
+
+/** By name too: Windows does not know the type. */
+export function isHeic(file) {
+  return /^image\/hei[cf]/.test(file.type) || /\.hei[cf]$/i.test(file.name);
 }
 
 function encode(canvas, type, quality) {

@@ -1,5 +1,6 @@
 // Main-thread side of AI Enhance: model manifest, version choice and the single AI worker.
 import { isIOS, isMobile } from './device.js';
+import { readPref, writePref } from './prefs.js';
 
 const MANIFEST_URL = new URL('../models/manifest.json', import.meta.url);
 const VERSION_KEY = 'modelVersion';
@@ -40,13 +41,12 @@ export async function loadManifest() {
 
 /** The version the user picked in settings if it is still published, else the manifest's current one. */
 export function chosenVersion(manifest) {
-  const saved = localStorage.getItem(VERSION_KEY);
+  const saved = readPref(VERSION_KEY);
   return manifest.versions.find((v) => v.id === saved) ?? manifest.versions.find((v) => v.id === manifest.current) ?? manifest.versions[0];
 }
 
 export function saveVersionChoice(id, manifest) {
-  if (id === manifest.current) localStorage.removeItem(VERSION_KEY);
-  else localStorage.setItem(VERSION_KEY, id);
+  writePref(VERSION_KEY, id === manifest.current ? null : id);
 }
 
 /**
@@ -55,12 +55,12 @@ export function saveVersionChoice(id, manifest) {
  */
 export function prefetchNewVersion(manifest) {
   const current = manifest.versions.find((v) => v.id === manifest.current);
-  if (!current || !localStorage.getItem(USED_KEY) || localStorage.getItem(SEEN_KEY) === current.id) return;
+  if (!current || !readPref(USED_KEY) || readPref(SEEN_KEY) === current.id) return;
   const file = navigator.gpu ? current.files.webgpu : current.files.wasm;
   const run = () =>
     fetch(new URL(file.path, MANIFEST_URL))
       .then((r) => r.ok && r.arrayBuffer())
-      .then((ok) => ok && localStorage.setItem(SEEN_KEY, current.id))
+      .then((ok) => ok && writePref(SEEN_KEY, current.id))
       .catch(() => {});
   ('requestIdleCallback' in window ? requestIdleCallback : setTimeout)(run);
 }
@@ -154,7 +154,7 @@ export class AiEnhancer {
     if (isIOS && navigator.gpu && !this.gpuProblem) {
       try {
         this.info = await load('gpu-model');
-        localStorage.setItem(USED_KEY, '1');
+        writePref(USED_KEY, '1');
         return this.info;
       } catch (e) {
         this.giveUpGpu(e);
@@ -170,7 +170,7 @@ export class AiEnhancer {
       this.release();
       this.info = await load(engine);
     }
-    localStorage.setItem(USED_KEY, '1');
+    writePref(USED_KEY, '1');
     return this.info;
   }
 

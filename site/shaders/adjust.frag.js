@@ -23,12 +23,18 @@ vec3 toSrgb(vec3 c) {
   return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
 }
 
+// See-through parts become white. Image colors arrive already multiplied by their opacity.
+vec3 colorAt(vec2 uv) {
+  vec4 s = texture(u_image, uv);
+  return s.rgb + (1.0 - s.a);
+}
+
 vec3 tap(int x, int y) {
-  return texture(u_image, v_uv + vec2(float(x), float(y)) * u_texel).rgb;
+  return colorAt(v_uv + vec2(float(x), float(y)) * u_texel);
 }
 
 void main() {
-  vec3 center = texture(u_image, v_uv).rgb;
+  vec3 center = colorAt(v_uv);
   if (u_bypass) {
     outColor = vec4(center, 1.0);
     return;
