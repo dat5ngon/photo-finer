@@ -261,6 +261,16 @@ progress { width: 100%; }
   .panel { border-left: 0; border-top: 1px solid var(--border); }
   .panel-scroll { padding: 0.75rem; }
   .action-bar { padding: 0.5rem 0.75rem; }
+  /* After a run: Process and Save share a row, and so do the status and the download link, to leave room for the settings. */
+  .action-bar:has(#cancel[hidden]) progress { display: none; }
+  .action-bar:has(#results:not([hidden])) { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); align-items: center; }
+  .action-bar:has(#results:not([hidden])) > * { grid-column: 1 / -1; }
+  .action-bar:has(#results:not([hidden])) > .row, .results { display: contents; }
+  #process { grid-column: span 3; }
+  .results .button, .results.done .button { grid-column: 4 / -1; grid-row: 1; width: auto; align-self: stretch; padding-inline: 0.5rem; }
+  .action-bar:has(#download-result:not([hidden])) > .status { grid-column: 1 / 5; grid-row: 2; }
+  #download-result { grid-column: 5 / -1; grid-row: 2; text-align: right; }
+  #discard-result { grid-column: 1 / -1; }
   .queue { margin: 0; }
   .queue-list { max-height: none; }
   .controls { gap: 0.4rem; }

@@ -1105,7 +1105,7 @@ async function processAll({ resume = false } = {}) {
     const seconds = ((performance.now() - startedAt) / 1000).toFixed(1);
     if (target.savesOnTap) state.ai.release();
     const parts = target.savesOnTap
-      ? [`Finished ${saved} of ${items.length} in ${seconds} s${before ? `, plus ${before} from before` : ''}${target.files.length ? '. Tap the button below to save' : ''}`]
+      ? [`Finished ${saved} of ${items.length} in ${seconds} s${before ? `, plus ${before} from before` : ''}${target.files.length ? '. Ready to save' : ''}`]
       : [`Saved ${saved} of ${items.length} to ${target.label} in ${seconds} s`];
     setResults([...kept, ...(target.files ?? [])]);
     if (inSections) await dropJob();
