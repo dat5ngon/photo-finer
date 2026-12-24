@@ -84,13 +84,14 @@
         <button id="undo-clear" type="button" class="link" hidden>Undo clear</button>
       </div>
 
-      <!-- In a dialog on phones, as are the sections marked with data-dialog. -->
-      <section class="queue" data-dialog="photos-dialog" aria-label="Photo list">
+      <!-- One row on phones; openPhotos in app.js shows it as a grid in a dialog. Sections marked with data-dialog are always in one there. -->
+      <section id="photo-list" class="queue" aria-label="Photo list">
         <div class="row queue-head">
           <h2>Photos <span id="count" class="count">0</span></h2>
           <button id="clear" type="button" class="button small" disabled>Clear</button>
         </div>
         <p id="scope-note" class="hint" hidden></p>
+        <button type="button" class="strip-add add-more" aria-label="Add more photos" title="Add more photos"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
         <ul id="queue" class="queue-list"></ul>
       </section>
 

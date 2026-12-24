@@ -190,6 +190,7 @@ const els = {
   done: $('done'),
   moreDialog: $('more-dialog'),
   photosDialog: $('photos-dialog'),
+  photoList: $('photo-list'),
   textDialog: $('text-dialog'),
   editText: $('edit-text'),
   frameFields: $('frame-fields'),
@@ -1081,6 +1082,17 @@ function updateQueueUi() {
   updateSheet();
 }
 
+/** Phones: all photos as a grid, with their names and why any failed. */
+function openPhotos() {
+  els.photosDialog.append(els.photoList);
+  els.photosDialog.showModal();
+}
+
+/** Phones: scrolls the row of photos to the selected one. */
+function showInStrip() {
+  if (phoneLayout.matches) state.selected?.button.parentElement.scrollIntoView({ block: 'nearest', inline: 'center' });
+}
+
 function updateScopeNote() {
   const n = state.items.length;
   els.scopeNote.hidden = n < 2;
@@ -1238,6 +1250,7 @@ function selectItem(item, { quiet = false } = {}) {
   item.button.setAttribute('aria-current', 'true');
   updateFrameTexts();
   updateNavigation();
+  showInStrip();
   showPreview(item, quiet);
 }
 
@@ -2469,7 +2482,11 @@ els.original.addEventListener('click', () => {
   showParams(DEFAULT_PARAMS);
 });
 els.closePhotos.addEventListener('click', clearItems);
-els.photoCount.addEventListener('click', () => els.photosDialog.showModal());
+els.photoCount.addEventListener('click', openPhotos);
+els.photosDialog.addEventListener('close', () => {
+  els.actionBar.after(els.photoList);
+  showInStrip();
+});
 els.more.addEventListener('click', () => els.moreDialog.showModal());
 els.editText.addEventListener('click', () => els.textDialog.showModal());
 els.done.addEventListener('click', tapDone);
@@ -2485,7 +2502,7 @@ els.queue.addEventListener('click', (event) => {
 });
 for (const button of document.querySelectorAll('.add-more')) {
   button.addEventListener('click', () => {
-    button.closest('dialog').close();
+    button.closest('dialog')?.close();
     els.addPhotos.click();
   });
 }
@@ -2514,7 +2531,7 @@ els.share.addEventListener('click', shareResult);
 els.downloadResult.addEventListener('click', downloadResult);
 els.discardResult.addEventListener('click', discardResult);
 els.showFailed.addEventListener('click', () => {
-  if (phoneLayout.matches) els.photosDialog.showModal();
+  if (phoneLayout.matches) openPhotos();
   const item = state.items.find((i) => i.status === 'failed');
   item?.button.parentElement.scrollIntoView({ block: 'center' });
   item?.button.focus();

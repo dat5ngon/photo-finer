@@ -200,6 +200,7 @@ input[type="range"] { width: 100%; height: 24px; margin: 0; accent-color: var(--
 
 .queue { flex: 0 0 auto; padding: 0.75rem 1rem; border-bottom: 1px solid var(--border); }
 .queue-head { justify-content: space-between; }
+.strip-add { display: none; }
 .queue h2 { font-size: 0.95rem; margin: 0; }
 .count { color: var(--muted); font-weight: normal; }
 
@@ -481,7 +482,27 @@ progress { width: 100%; }
   .sheet-head h2 { margin: 0; font-size: 1rem; }
   .queue { padding: 0; border: 0; }
   .queue-list { max-height: none; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); }
+
+  /* The row of photos above the tools. */
+  .has-photos .panel > .queue { display: flex; gap: 0.25rem; padding: 0.125rem 0 0.125rem 0.75rem; }
+  body:not(.has-photos) .panel > .queue, .has-photos main:has(.cropping) .panel > .queue, .panel > .queue :is(.queue-head, .hint, .name, .reason) { display: none; }
+  .panel > .queue .strip-add { display: grid; place-items: center; flex: 0 0 auto; width: 44px; height: 44px; margin-block: 3px; padding: 0; border: 2px dashed var(--border); border-radius: 6px; background: none; color: var(--text); }
+  .strip-add:disabled { opacity: 0.4; }
+  .strip-add:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .panel > .queue .queue-list { display: flex; flex: 1; min-width: 0; margin: 0; gap: 0.25rem; padding: 2px 0.75rem 2px 2px; border: 0; border-radius: 0; background: none; overflow: auto hidden; scrollbar-width: none; }
+  .panel > .queue .queue-list li { display: block; flex: 0 0 64px; }
+  .panel > .queue .item .state { top: auto; bottom: 4px; left: 4px; font-size: 0.625rem; }
+  /* Smaller than elsewhere, or most taps on a photo would remove it. */
+  .panel > .queue .remove { position: absolute; width: 30px; height: 30px; margin: 0; place-items: start end; padding: 3px; }
+  .panel > .queue .remove::before { width: 20px; height: 20px; font-size: 0.875rem; }
+  /* All is saved: nothing to offer once the photos are gone. */
+  body:not(.has-photos) .results.done { display: none; }
   .gallery { width: 100vw; max-width: none; height: 100dvh; margin: 0; padding: 0.75rem; border: 0; border-radius: 0; }
+}
+
+/* Short phones: the tools scroll a little sooner, so the photo keeps its room. */
+@media (max-width: 760px) and (max-height: 620px) {
+  .panel-scroll { max-height: 30dvh; }
 }
 
 /* Phones on their side: the tools go next to the photo. The width limit keeps out upright phones with the keyboard open. */
@@ -491,6 +512,7 @@ progress { width: 100%; }
   body:not(.has-photos) main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
   .panel { justify-content: flex-end; }
   .panel-scroll { max-height: none; }
+  .results .button, .results.done .button { flex: 1 0 40%; }
 }
 
 /* The smallest phones: the name and both buttons on one line. */
