@@ -1,6 +1,7 @@
 import { Renderer } from '../gl/renderer.js';
 import { autoParams, withoutDetail } from './auto.js';
 import { crc32 } from './crc32.js';
+import { planEdit } from './crop.js';
 import { encodeCanvas } from './encode.js';
 import { MAX_AREA_GROWTH, MAX_EDGE_GROWTH } from './frame.js';
 
@@ -20,8 +21,8 @@ export function fitWithin(width, height, maxWidth, maxHeight) {
  * @param {File} file
  * @param {object} params slider values, see DEFAULT_PARAMS, or { auto: 'all' | 'tone' } to measure the photo and pick them;
  *   'tone' leaves Sharpen and Denoise at 0
- * @param {{ type: string, quality: number, output?: 'blob' | 'bitmap', maxPixels?: number, frame?: import('./frame.js').Frame | null }} options
- *   'bitmap' skips the frame and encoding, for AI Enhance; maxPixels reduces larger photos before adjusting them
+ * @param {{ type: string, quality: number, output?: 'blob' | 'bitmap', maxPixels?: number, frame?: import('./frame.js').Frame | null, edit?: import('./crop.js').Edit | null }} options
+ *   'bitmap' skips the frame and encoding, for AI Enhance; maxPixels reduces larger photos before adjusting them, counted after the crop
  * @param {() => HTMLCanvasElement | OffscreenCanvas} makeCanvas
  * @returns {Promise<{ blob?: Blob, crc?: number, bitmap?: ImageBitmap, width: number, height: number, resized: boolean }>}
  */
@@ -69,10 +70,11 @@ async function attempt(file, params, options, makeCanvas, maxArea) {
   let bitmap;
   try {
     const maxEdge = Math.floor(renderer.maxTextureSize / (frame ? MAX_EDGE_GROWTH : 1));
-    bitmap = await decode(file, maxEdge, maxArea, params.auto ? measure : undefined);
+    bitmap = await decode(file, maxEdge, maxArea, params.auto ? measure : undefined, options.edit);
     try {
       const { gl } = renderer;
-      const { width, height } = bitmap.image;
+      const { width, height } = planEdit(bitmap.image.width, bitmap.image.height, options.edit);
+      renderer.setEdit(options.edit ?? null);
       renderer.setFrame(frame);
       renderer.setImage(bitmap.image, { closeSource: true });
       renderer.render(values);
@@ -99,9 +101,11 @@ async function attempt(file, params, options, makeCanvas, maxArea) {
 
 /**
  * Decodes a photo at full size, or reduced to fit the limits. The caller closes the image.
+ * @param {number} maxArea of the picture after the edit
  * @param {(full: ImageBitmap) => void} [inspect] sees the photo before it is reduced
+ * @param {import('./crop.js').Edit | null} [edit]
  */
-export async function decode(file, maxEdge, maxArea, inspect) {
+export async function decode(file, maxEdge, maxArea, inspect, edit) {
   let full;
   try {
     // Browsers apply the EXIF orientation by default.
@@ -116,8 +120,9 @@ export async function decode(file, maxEdge, maxArea, inspect) {
     throw e;
   }
   let { width, height } = fitWithin(full.width, full.height, maxEdge, maxEdge);
-  if (width * height > maxArea) {
-    const k = Math.sqrt(maxArea / (width * height));
+  const { width: w, height: h } = planEdit(width, height, edit);
+  if (w * h > maxArea) {
+    const k = Math.sqrt(maxArea / (w * h));
     width = Math.floor(width * k);
     height = Math.floor(height * k);
   }

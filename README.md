@@ -9,7 +9,8 @@ Browser-only photo enhancer. Photos stay on the device unless the user saves the
 - Safe Place: finished photos can go to the user's Google Drive through [Safe Place](https://dat5ngon.github.io/safe-place/), with a gallery to view, save and delete them, and a Sync button for styles and the author name.
 - Phase 3 (AI Enhance v1): 2x or 4x upscaling with the Real-ESRGAN compact model through ONNX Runtime Web, on WebGPU when available and WASM otherwise; model version picker with rollback; Service Worker for offline use and model caching.
 - AI modes (model v2): Smart Finer and Smart Denoise (Light or Strong) at the same size, Upscale 2x or 4x, an AI strength slider, and a quick try-out on a spot of the photo with a time estimate.
-- Editing UI: one-screen layout with the photo and Process always visible (tabs on phones), thumbnails, 100% zoom that matches the saved file pixel for pixel, Saved or Changed status, and Undo after Clear.
+- Editing UI: on computers and tablets a side panel; on phones a photo-editor screen with the photo on top and one tool at a time below it (Adjust, Filters, Crop, Frame, AI). Undo and redo, arrows or swiping to change photos, thumbnails, 100% zoom that matches the saved file pixel for pixel, Saved or Changed status, and Undo after Clear.
+- Crop, turn and straighten: per photo, with fixed shapes or free, and changeable at any time.
 - Auto, styles and frames: Auto picks the sliders for each photo by measuring it, slider settings can be saved as named styles and applied with one tap, and a frame can go around the photo: white, black or instant photo, or one made for camera details (info bar, museum card, film), with an optional caption (title, location, author, camera, lens, settings, date).
 - Phase 4 (fine-tuning tools): training, evaluation with the release gate, quantization, packaging and a Colab notebook in `training/`. Smoke-tested on CPU; the first real fine-tune (model v3) needs our photo pairs.
 - Phase 5 (feedback loop, ratings only): Good and Bad buttons on AI results, sent to a Cloudflare Worker in `feedback/`. Off until the Worker is deployed and `site/config.json` names it. Photo uploads wait for Legal review, as the plan says.
@@ -27,6 +28,7 @@ Then open http://localhost:8080. `serve.py` serves `site/` with the right MIME t
 - `site/app.js`: UI, photo list, preview and batch flow.
 - `site/gl/renderer.js` and `site/shaders/`: the WebGL2 pipeline.
 - `site/lib/process.js`: decode, adjust and encode one photo at full size; shared by workers and the main thread.
+- `site/lib/crop.js`: crop, turn and straighten math. `site/lib/crop-box.js`: the crop zone's handles. `site/lib/ruler.js`: the ruler on phones. `site/lib/history.js`: undo and redo.
 - `site/lib/auto.js`: Auto's measurements and rules. `site/lib/styles.js`: saved styles. `site/lib/frame.js`: frame sizes and placement. `site/lib/caption.js`: text on the frame. `site/lib/exif.js`: reads author and camera details from JPEG files.
 - `site/lib/runner.js`: worker pool (cores - 1, at most 4, at most 2 on phones), with a main-thread fallback where workers cannot use WebGL2.
 - `site/lib/save.js`: folder saving (File System Access API, folder remembered in IndexedDB), ZIP download and Safe Place uploads.
@@ -59,6 +61,9 @@ Then open http://localhost:8080. `serve.py` serves `site/` with the right MIME t
 
 ## Other notes
 
+- Crop, turn and straighten happen in the same shader pass as the sliders, so they need no extra copy of the photo. A crop or quarter turn copies whole pixels, so every pixel that stays is exact; straightening blends neighboring pixels and zooms in just enough to leave no empty corner. The order is crop, sliders, AI, frame. A crop belongs to its photo and is not part of a style.
+- Undo covers sliders, styles, frame and its texts, AI choices, crops and titles, up to 100 steps. It does not cover adding or removing photos, file format or where to save.
+- On phones the photo list, export settings, Safe Place and the frame's texts sit in dialogs. `arrange` in `site/app.js` moves those parts of the panel there and back, so each control exists once. The dials and rulers drive the same range inputs that computers show.
 - Auto uses no AI model: brightness percentiles and color strength from a 256 px copy, noise and edge sharpness from five full-size crops (about 30 ms for 12 MP on a laptop). The limits were tuned on eight Kodak photos, darkened, flattened, blurred and with added noise. It cannot recognize scenes, so night, sunset or snow photos may need a manual touch. Browsers shrink photos differently, so the values can differ slightly between them.
 - With Auto on, each photo in a batch gets its own values; moving a slider turns it off and applies the values on screen to all photos. With an AI mode on, Auto leaves Sharpen and Denoise at 0.
 - Styles hold the five slider values only, in this browser's localStorage, and in Safe Place after a Sync. Safari may delete them after seven days of use without a visit to the site.
@@ -78,7 +83,7 @@ Then open http://localhost:8080. `serve.py` serves `site/` with the right MIME t
 - AI runs on iPhone and iPad continue after a page reload (`site/lib/resume.js`). Each photo is processed in sections of at most about 1.5 MP, stored in IndexedDB as raw pixels; the unfinished photos and settings are stored too. A reload costs at most one section, and the result is byte-identical to an uninterrupted run on the same engine. All of it is deleted when the run ends, is discarded, or a new one starts. The status line then says where and how the run stopped.
 - Running the AI at half size was 4x faster but made clean and soft photos worse than no AI (25.4 and 26.0 dB PSNR for Finer).
 - The screen is kept awake while photos are processed, where the browser allows it.
-- Process runs only photos without a finished result for the current settings; when all are done the button says Process again. Results not saved yet stay available next to the new ones. On phones the button area hides once the results are shared, and returns when a setting changes (after letting go of a slider) or there is a message.
+- Process runs only photos without a finished result for the current settings; when all are done the button says Process again. Results not saved yet stay available next to the new ones. On phones the save screen replaces the tools after a run. It closes once the results are saved or with Edit more, and the tick at the top opens it again.
 - ZIP mode keeps all results in memory until the batch ends; archives split at 1.5 GB.
 - Limits: 500 photos per list, 200 MB per file. HEIC and RAW files cannot be decoded by most browsers; for HEIC the app says so.
 - To turn the Service Worker's cross-origin isolation off, set `ISOLATE = false` in `site/sw.js`.

@@ -2,8 +2,11 @@ import { Renderer, DEFAULT_PARAMS } from './gl/renderer.js';
 import { decode, decodeError, fitWithin, isHeic } from './lib/process.js';
 import { autoParams, withoutDetail } from './lib/auto.js';
 import { captionLines } from './lib/caption.js';
+import { fitShape, isPlain, NO_EDIT, planEdit, shapeRatio, tidyCrop, turnEdit } from './lib/crop.js';
+import { CropBox } from './lib/crop-box.js';
 import { readExif } from './lib/exif.js';
-import { detailsLayout, hasWidths } from './lib/frame.js';
+import { detailsLayout, hasWidths, placeInFrame } from './lib/frame.js';
+import { EditHistory } from './lib/history.js';
 import { readPref, writePref } from './lib/prefs.js';
 import { isSignedIn, loadSettings, saveSettings } from './lib/safe-place.js';
 import { findStyle, loadStyles, MAX_STYLES, putStyle, sameParams, storeStyles } from './lib/styles.js';
@@ -11,6 +14,7 @@ import { dropThumbnails, lazyThumbnail } from './lib/thumbs.js';
 import { inputSize, tileCount } from './lib/tile.js';
 import { visibleArea } from './lib/view.js';
 import { crashSuspect, describeStop, dropJob, endRecord, enhanceInSections, finishPhoto, loadJob, noteEngine, noteProgress, saveJob, startRecord } from './lib/resume.js';
+import { Ruler } from './lib/ruler.js';
 import { createRunner } from './lib/runner.js';
 import { isIOS, isMobile, savesOnTap } from './lib/device.js';
 import { initFeedback, sendRating } from './lib/feedback.js';
@@ -47,6 +51,11 @@ import { cleanDeletions, mergeSettings, readSettings, toFile } from './lib/sync.
 const MAX_FILE_BYTES = 200 * 1024 * 1024;
 const MAX_FILES = 500;
 const MAX_PREVIEW_EDGE = 2048;
+/** For a cropped photo, which needs more of its pixels to fill the screen. */
+const MAX_CROPPED_EDGE = 4096;
+const TILE_SIZE = 116;
+const SWIPE_PX = 50;
+const MESSAGE_MS = 4000;
 const TRY_SIZE = 256;
 const ZIP_NAME = 'enhanced-photos';
 const AUTHOR_KEY = 'author';
@@ -165,16 +174,60 @@ const els = {
   textNote: $('text-note'),
   panel: $('panel'),
   tabs: $('tabs'),
+  infoBar: $('info-bar'),
+  infoName: $('info-name'),
+  history: $('history'),
+  undo: $('undo'),
+  redo: $('redo'),
+  previous: $('previous'),
+  next: $('next'),
+  closePhotos: $('close-photos'),
+  photoCount: $('photo-count'),
+  more: $('more'),
+  done: $('done'),
+  moreDialog: $('more-dialog'),
+  photosDialog: $('photos-dialog'),
+  textDialog: $('text-dialog'),
+  editText: $('edit-text'),
+  frameFields: $('frame-fields'),
+  frameTiles: $('frame-tiles'),
+  original: $('original'),
+  dials: $('dials'),
+  cropArea: $('crop-area'),
+  cropToggle: $('crop-toggle'),
+  cropTools: $('crop-tools'),
+  cropReset: $('crop-reset'),
+  shapes: $('shapes'),
+  flipShape: $('flip-shape'),
+  straighten: $('straighten'),
+  uploadResult: $('upload-result'),
+  editMore: $('edit-more'),
 };
 const sliders = Object.keys(DEFAULT_PARAMS).map((name) => $(name));
+/** Photo on top, tools below, like a phone's photo editor. The same condition as in style.css. */
+const phoneLayout = window.matchMedia('(max-width: 760px), (max-height: 480px) and (pointer: coarse)');
 
 const state = {
-  /** @type {{ file: File, status: string, button: HTMLButtonElement, stateEl: HTMLElement }[]} */
+  /** @type {{ file: File, status: string, button: HTMLButtonElement, stateEl: HTMLElement, edit: import('./lib/crop.js').Edit | null, size: { width: number, height: number } | null }[]} */
   items: [],
   /** What Clear removed, until photos are added again. */
   cleared: null,
   selected: null,
   previewBitmap: null,
+  /** Size of the preview image against the photo, 0..1. */
+  previewScale: 1,
+  /** Photos are read one after another, so fast swiping does not fill the memory. */
+  previewChain: Promise.resolve(),
+  history: new EditHistory(),
+  cropping: false,
+  /** The slider that the ruler moves, on phones. */
+  dial: 'exposure',
+  /** Values that a second tap on a dial brings back. */
+  dialsOff: {},
+  /** Phones: the user went back to editing while a result waits. */
+  sheetClosed: false,
+  scopeTold: false,
+  tileRenderer: null,
   previewToken: 0,
   /** The graphics were reset during a run; the preview is read again when it ends. */
   previewLost: false,
@@ -208,10 +261,19 @@ const state = {
   feedbackOn: false,
 };
 
+let messageTimer = 0;
+
+function hideMessage() {
+  if (!els.status.classList.contains('error')) els.status.classList.remove('fresh');
+}
+
+/** On phones the message lies over the photo for a moment; errors stay until tapped. */
 function setStatus(message, isError = false) {
   els.status.textContent = message;
   els.status.classList.toggle('error', isError);
-  els.actionBar.classList.remove('quiet');
+  els.status.classList.toggle('fresh', Boolean(message));
+  clearTimeout(messageTimer);
+  if (!isError) messageTimer = setTimeout(() => els.status.classList.remove('fresh'), MESSAGE_MS);
 }
 
 function errorText(e) {
@@ -233,11 +295,25 @@ function scheduleRender() {
 function updateOutputs() {
   for (const slider of sliders) {
     const value = Number(slider.value);
-    const out = els.controls.querySelector(`output[for="${slider.id}"]`);
+    const out = outputFor(slider.id);
     out.textContent = slider.id === 'exposure' ? `${value > 0 ? '+' : ''}${value.toFixed(2)} EV` : value.toFixed(2);
   }
-  els.controls.querySelector('output[for="ai-strength"]').textContent = `${els.aiStrength.value}%`;
-  els.controls.querySelector('output[for="quality"]').textContent = `${Math.round(Number(els.quality.value) * 100)}%`;
+  outputFor('ai-strength').textContent = `${els.aiStrength.value}%`;
+  outputFor('quality').textContent = `${Math.round(Number(els.quality.value) * 100)}%`;
+  outputFor('straighten').textContent = degrees(Number(els.straighten.value));
+  updateDials();
+}
+
+function outputFor(id) {
+  return document.querySelector(`output[for="${id}"]`);
+}
+
+function signed(value, digits = 0) {
+  return `${value > 0 ? '+' : ''}${value.toFixed(digits)}`;
+}
+
+function degrees(angle) {
+  return `${signed(angle, 1)}\u00b0`;
 }
 
 function readParams() {
@@ -246,6 +322,78 @@ function readParams() {
 
 function resetSlider(slider) {
   slider.value = String(DEFAULT_PARAMS[slider.id]);
+}
+
+// ---- Dials and rulers (phones) ----
+
+const ruler = new Ruler($('ruler'));
+const straightenRuler = new Ruler($('straighten-ruler'));
+const strengthRuler = new Ruler($('strength-ruler'));
+
+/** A slider's value as a share of its full range, the way photo editors on phones show it. */
+function dialValue(slider) {
+  return Math.round((Number(slider.value) / Number(slider.max)) * 100);
+}
+
+function updateDials() {
+  for (const dial of els.dials.children) {
+    const name = dial.dataset.slider;
+    dial.setAttribute('aria-pressed', String(name === 'auto' ? state.auto : name === state.dial));
+    if (name === 'auto') continue;
+    const value = dialValue($(name));
+    const label = dial.querySelector('.value');
+    label.textContent = signed(value);
+    label.hidden = !value;
+    dial.setAttribute('aria-label', `${dial.title}${value ? ` ${signed(value)}` : ''}`);
+  }
+  ruler.show();
+  straightenRuler.show();
+  strengthRuler.show();
+  updateInfoName();
+}
+
+function chooseDial(name) {
+  state.dial = name;
+  const slider = $(name);
+  const title = els.dials.querySelector(`[data-slider="${name}"]`).title;
+  ruler.use(slider, { label: title, describe: () => signed(dialValue(slider)) });
+  updateDials();
+}
+
+/** A tap picks a dial. A tap on the one in use turns its effect off, and the next one on again. */
+function tapDial(name) {
+  if (name === 'auto') {
+    if (!state.auto) startAuto();
+    else {
+      state.auto = false;
+      showParams(DEFAULT_PARAMS);
+    }
+    return;
+  }
+  if (name !== state.dial) {
+    chooseDial(name);
+    return;
+  }
+  const slider = $(name);
+  const value = slider.value;
+  const back = Number(value) === DEFAULT_PARAMS[name] ? state.dialsOff[name] : String(DEFAULT_PARAMS[name]);
+  if (back === undefined) return;
+  state.dialsOff[name] = value;
+  leaveAuto();
+  slider.value = back;
+  slidersChanged();
+}
+
+/** What the tool in use is set to, between the photo and the tools. */
+function updateInfoName() {
+  const names = {
+    adjust: () => els.dials.querySelector(`[data-slider="${state.dial}"]`).title,
+    filters: () => (state.auto ? 'Auto' : activeStyle()?.name ?? (sameParams(DEFAULT_PARAMS, state.params) ? 'Original' : 'Your own settings')),
+    crop: () => `Straighten ${degrees(Number(els.straighten.value))}`,
+    frame: () => els.frame.selectedOptions[0].textContent,
+    ai: () => (aiChoice() === 'off' ? 'AI off' : `${els.aiChoices.find((radio) => radio.checked).nextElementSibling.textContent}, strength ${els.aiStrength.value}%`),
+  };
+  els.infoName.textContent = names[els.panel.dataset.tab]();
 }
 
 /** Call after the sliders changed. @param {boolean} [dragging] see refreshSaved */
@@ -295,18 +443,22 @@ function leaveAuto() {
   if (state.items.length > 1 && !state.running) setStatus(`Auto is off: these values now apply to all ${state.items.length} photos.`);
 }
 
+function activeStyle() {
+  return state.auto ? undefined : state.styles.find((style) => sameParams(style.params, state.params));
+}
+
 function updateStyles() {
   els.auto.setAttribute('aria-pressed', String(state.auto));
-  let active = null;
+  els.original.setAttribute('aria-pressed', String(!state.auto && sameParams(DEFAULT_PARAMS, state.params)));
+  const active = activeStyle();
   state.styles.forEach((style, index) => {
-    const on = !state.auto && sameParams(style.params, state.params);
-    if (on) active ??= style;
-    els.styleList.children[index].setAttribute('aria-pressed', String(on));
+    els.styleList.children[index].setAttribute('aria-pressed', String(!state.auto && sameParams(style.params, state.params)));
   });
   els.saveStyle.disabled = sameParams(DEFAULT_PARAMS, state.params);
   els.deleteStyle.hidden = !active;
   els.deleteStyle.textContent = active ? `Delete style "${active.name}"` : '';
   els.deleteStyle.dataset.name = active?.name ?? '';
+  updateDials();
   updateScopeNote();
 }
 
@@ -316,7 +468,11 @@ function listStyles() {
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'chip';
-      chip.textContent = style.name;
+      const label = document.createElement('span');
+      label.textContent = style.name;
+      const tile = document.createElement('canvas');
+      tile.className = 'tile';
+      chip.append(tile, label);
       chip.addEventListener('click', () => {
         state.auto = false;
         state.lastStyle = style.name;
@@ -326,6 +482,81 @@ function listStyles() {
     }),
   );
   updateStyles();
+  drawTiles();
+}
+
+/** The row of small previews on phones: the photo with each style, and in each frame. */
+function drawTiles() {
+  const { previewBitmap: photo, selected } = state;
+  if (!phoneLayout.matches || !photo || !selected) return;
+  const tab = els.panel.dataset.tab;
+  if (tab === 'filters') drawStyleTiles(photo, selected);
+  else if (tab === 'frame') drawFrameTiles(photo);
+}
+
+function drawStyleTiles(photo, { auto }) {
+  const square = document.createElement('canvas');
+  square.width = TILE_SIZE;
+  square.height = TILE_SIZE;
+  const side = Math.min(photo.width, photo.height);
+  square.getContext('2d').drawImage(photo, (photo.width - side) / 2, (photo.height - side) / 2, side, side, 0, 0, TILE_SIZE, TILE_SIZE);
+  if (state.tileRenderer?.gl.isContextLost()) state.tileRenderer = null;
+  try {
+    state.tileRenderer ??= new Renderer(document.createElement('canvas'));
+  } catch {
+    return; // the names still work
+  }
+  state.tileRenderer.setImage(square);
+  const tiles = [[els.original, DEFAULT_PARAMS], [els.auto, auto ?? DEFAULT_PARAMS], ...state.styles.map((style, i) => [els.styleList.children[i], style.params])];
+  for (const [chip, params] of tiles) {
+    state.tileRenderer.render(params);
+    const tile = chip.querySelector('canvas');
+    tile.width = TILE_SIZE;
+    tile.height = TILE_SIZE;
+    tile.getContext('2d').drawImage(state.tileRenderer.canvas, 0, 0);
+  }
+}
+
+function drawFrameTiles(photo) {
+  const k = 200 / Math.max(photo.width, photo.height);
+  const width = Math.round(photo.width * k);
+  const height = Math.round(photo.height * k);
+  for (const button of els.frameTiles.children) {
+    const { kind } = button.dataset;
+    // A line of text, so frames for camera details get their band.
+    const place = placeInFrame(width, height, { kind, width: 'medium', lines: detailsLayout(kind) ? ['x'] : [] });
+    const tile = button.querySelector('canvas');
+    tile.width = place.width;
+    tile.height = place.height;
+    const ctx = tile.getContext('2d');
+    if (place.color) {
+      ctx.fillStyle = place.color;
+      ctx.fillRect(0, 0, place.width, place.height);
+    }
+    ctx.drawImage(photo, place.x, place.y, width, height);
+  }
+}
+
+/** The frame list as buttons, for phones. They drive the select. */
+function listFrames() {
+  els.frameTiles.replaceChildren(
+    ...[...els.frame.options].map((option) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'chip';
+      button.dataset.kind = option.value;
+      const tile = document.createElement('canvas');
+      tile.className = 'tile';
+      const label = document.createElement('span');
+      label.textContent = option.textContent;
+      button.append(tile, label);
+      button.addEventListener('click', () => {
+        els.frame.value = option.value;
+        els.frame.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      return button;
+    }),
+  );
 }
 
 /** Reads the stored list again first, as another tab may have changed it. */
@@ -450,10 +681,193 @@ function updateFrame() {
   updateFrameNote();
   els.frameWidth.hidden = !hasWidths(els.frame.value);
   els.frameText.hidden = !on;
-  if (state.renderer?.source && !state.zoom) {
+  els.editText.hidden = !on;
+  for (const tile of els.frameTiles.children) tile.setAttribute('aria-pressed', String(tile.dataset.kind === els.frame.value));
+  updateInfoName();
+  if (state.renderer?.source && !state.zoom && !state.cropping) {
     state.renderer.setFrame(selectedFrame());
     scheduleRender();
   }
+}
+
+// ---- Crop, turn and straighten ----
+
+const cropBox = new CropBox(els.cropArea, (crop, dragging) => changeEdit({ crop }, dragging));
+
+function selectedEdit() {
+  return state.selected?.edit ?? NO_EDIT;
+}
+
+/** What the preview shows: while cropping, also the part that will be cut off. */
+function shownEdit() {
+  return state.cropping ? { ...selectedEdit(), crop: null } : selectedEdit();
+}
+
+/** Changes the selected photo only. @param {Partial<import('./lib/crop.js').Edit>} patch */
+function changeEdit(patch, dragging = false) {
+  const { selected } = state;
+  if (!selected?.size) return;
+  const edit = { ...selectedEdit(), ...patch };
+  edit.crop = tidyCrop(edit.crop);
+  selected.edit = isPlain(edit) && edit.shape === 'free' ? null : edit;
+  // A drag of the zone changes nothing under it.
+  if (!dragging || patch.angle !== undefined) showEdit();
+  refreshSaved(dragging);
+}
+
+/** Draws the photo as its edit says, without reading it again. */
+function showEdit() {
+  if (state.zoom || !state.renderer?.source) return;
+  state.renderer.frame = state.cropping ? null : selectedFrame();
+  state.renderer.setEdit(shownEdit());
+  scheduleRender();
+  updateCropTools();
+}
+
+function updateCropTools() {
+  const edit = selectedEdit();
+  const { size } = state.selected ?? {};
+  els.cropTools.hidden = !state.cropping;
+  els.cropToggle.setAttribute('aria-pressed', String(state.cropping));
+  els.cropToggle.textContent = state.cropping ? 'Finish cropping' : 'Crop and turn';
+  els.cropToggle.disabled = !size;
+  els.cropArea.hidden = !state.cropping || !size;
+  els.stage.classList.toggle('cropping', state.cropping);
+  els.compare.hidden = els.zoom.hidden = state.cropping;
+  els.straighten.value = String(edit.angle);
+  outputFor('straighten').textContent = degrees(edit.angle);
+  straightenRuler.show();
+  for (const chip of els.shapes.children) chip.setAttribute('aria-pressed', String(chip.dataset.shape === edit.shape));
+  els.flipShape.disabled = edit.shape === 'free' || edit.shape === '1:1';
+  els.cropReset.disabled = isPlain(edit) && edit.shape === 'free';
+  if (state.cropping && size) {
+    cropBox.show(edit.crop, shapeRatio(edit, size.width, size.height));
+    placeCropBox(); // when the photo keeps its size, nothing else calls it
+  }
+  updateInfoName();
+  updateNavigation();
+}
+
+function placeCropBox() {
+  if (state.cropping) cropBox.place(els.preview.getBoundingClientRect(), els.stage.getBoundingClientRect());
+}
+
+function startCrop() {
+  if (state.cropping) return;
+  if (state.zoom) zoomOut();
+  state.cropping = true;
+  updateCropTools();
+  showEdit();
+}
+
+function stopCrop() {
+  if (!state.cropping) return;
+  state.cropping = false;
+  updateCropTools();
+  showEdit();
+  sharpenPreview();
+}
+
+/** Reads the photo again when its crop needs more pixels than the preview image has. */
+function sharpenPreview() {
+  const { selected } = state;
+  if (!selected?.size || !state.previewBitmap) return;
+  if (previewScaleFor(selected.size, shownEdit()) > state.previewScale * 1.15) showPreview(selected, true);
+}
+
+/** @param {string} shape one of SHAPES @param {boolean} wide */
+function setShape(shape, wide) {
+  const { size } = state.selected ?? {};
+  if (!size) return;
+  const edit = { ...selectedEdit(), shape, wide };
+  const ratio = shapeRatio(edit, size.width, size.height);
+  changeEdit({ shape, wide, ...(ratio && { crop: fitShape(ratio, edit.crop) }) });
+}
+
+/** The way round that suits the photo as it is shown now. */
+function photoIsWide() {
+  const { size } = state.selected;
+  return selectedEdit().turn % 2 ? size.height >= size.width : size.width >= size.height;
+}
+
+// ---- Undo and redo ----
+
+/** Everything that undo brings back. Auto's own values are left out: they are measured, not chosen. */
+function takeSnapshot() {
+  const shown = Object.fromEntries(PHOTO_TEXTS.map((key) => [key, $(`show-${key}`).checked]));
+  const texts = Object.fromEntries(['location', ...PHOTO_TEXTS].map((key) => [key, $(`text-${key}`).value]));
+  const settings = {
+    params: state.auto ? null : state.params,
+    lastStyle: state.lastStyle,
+    frame: { kind: els.frame.value, width: els.frameWidth.value, shown, texts, ticked: Boolean(state.detailsTicked) },
+    ai: { choice: aiChoice(), level: els.aiLevel.value, scale: els.aiScale.value, strength: els.aiStrength.value },
+  };
+  return { settings: JSON.stringify(settings), photos: new Map(state.items.map((item) => [item, JSON.stringify({ edit: item.edit, title: item.title })])) };
+}
+
+function noteHistory() {
+  if (!state.items.length || state.restoring) return;
+  state.history.note(takeSnapshot());
+  updateHistory();
+}
+
+function updateHistory() {
+  const busy = state.running || state.trying;
+  els.undo.disabled = busy || !state.history.canUndo;
+  els.redo.disabled = busy || !state.history.canRedo;
+}
+
+/** @param {'undo' | 'redo'} direction */
+function travel(direction) {
+  if (state.running || state.trying) return;
+  const snapshot = state.history[direction]();
+  if (!snapshot) return;
+  state.restoring = true;
+  try {
+    applySnapshot(snapshot);
+  } finally {
+    state.restoring = false;
+  }
+  refreshSaved();
+  updateHistory();
+}
+
+function applySnapshot({ settings, photos }) {
+  const { params, lastStyle, frame, ai } = JSON.parse(settings);
+  let edited = null;
+  for (const item of state.items) {
+    const own = photos.get(item);
+    if (own === undefined || own === JSON.stringify({ edit: item.edit, title: item.title })) continue;
+    Object.assign(item, JSON.parse(own));
+    edited = edited === null || item === state.selected ? item : edited;
+  }
+  els.aiChoices.find((radio) => radio.value === ai.choice).checked = true;
+  els.aiLevel.value = ai.level;
+  els.aiScale.value = ai.scale;
+  els.aiStrength.value = ai.strength;
+  els.frame.value = frame.kind;
+  els.frameWidth.value = frame.width;
+  for (const [key, on] of Object.entries(frame.shown)) $(`show-${key}`).checked = on;
+  for (const [key, text] of Object.entries(frame.texts)) $(`text-${key}`).value = text;
+  state.detailsTicked = frame.ticked;
+  state.auto = !params;
+  state.lastStyle = lastStyle;
+  updateAiUi();
+  if (params) showParams(params);
+  else showAuto();
+  updateStyles();
+  updateOutputs();
+  rememberFrame();
+  updateFrame();
+  if (edited && edited !== state.selected) {
+    selectItem(edited, { quiet: true });
+    return;
+  }
+  updateFrameTexts();
+  if (!edited) return;
+  if (state.zoom) zoomOut();
+  showEdit();
+  sharpenPreview();
 }
 
 /** Shows the selected photo's title, and what the empty fields take from the photo. */
@@ -496,21 +910,23 @@ function settingsKey(item) {
     ai = { mode, scale, strength, version: version.id };
   }
   const frame = frameSettings();
-  return JSON.stringify({ params: jobParams(), frame: frame && { ...frame, title: item.title }, type: els.format.value, quality: els.quality.value, ai });
+  const edit = isPlain(item.edit) ? undefined : item.edit;
+  return JSON.stringify({ params: jobParams(), edit, frame: frame && { ...frame, title: item.title }, type: els.format.value, quality: els.quality.value, ai });
 }
 
 /**
  * Switches photos between Saved and Changed as the settings move away from, or back to, what was saved.
- * @param {boolean} [dragging] keeps a hidden button area hidden, so it does not cover the slider in use
+ * @param {boolean} [dragging] true while a control is moving: that is no step for Undo yet
  */
 function refreshSaved(dragging = false) {
+  if (!dragging) noteHistory();
   if (state.running) return;
   for (const item of state.items) {
     if (item.status !== 'saved' && item.status !== 'changed') continue;
     if (item.savedKey === settingsKey(item)) setItemStatus(item, 'saved', item.savedName);
     else setItemStatus(item, 'changed', 'settings changed since it was saved');
   }
-  updateProcessButton(dragging);
+  updateProcessButton();
 }
 
 /** Photos without a finished result for the current settings: what Process runs. */
@@ -518,19 +934,91 @@ function unfinishedItems() {
   return state.items.filter((item) => !((item.status === 'saved' || item.status === 'ready') && item.savedKey === settingsKey(item)));
 }
 
-function updateProcessButton(dragging = false) {
+function updateProcessButton() {
   if (state.running) return;
   const n = state.items.length;
   const todo = unfinishedItems();
   const allNew = todo.length < n && todo.every((item) => item.status === 'queued');
   els.process.textContent = !n ? 'Process photos' : todo.length ? `Process ${plural(todo.length, allNew ? 'new photo' : 'photo')}` : 'Process again';
   els.process.classList.toggle('primary', !state.results?.unsaved && (n === 0 || todo.length > 0));
-  if (!dragging) els.actionBar.classList.toggle('idle', n > 0 && !todo.length);
+  els.done.setAttribute('aria-label', state.results && !todo.length ? 'Show the finished photo' : els.process.textContent);
+}
+
+// ---- Phone screens ----
+
+/** Phones: the bottom bar covers the tools during a run, and until its result is dealt with. */
+function updateSheet() {
+  const waiting = Boolean(state.results) || !els.showFailed.hidden;
+  document.body.classList.toggle('finishing', state.items.length > 0 && (state.running || (waiting && !state.sheetClosed)));
+}
+
+function closeSheet() {
+  state.sheetClosed = true;
+  updateSheet();
+}
+
+function tapDone() {
+  if (state.results && !unfinishedItems().length) {
+    state.sheetClosed = false;
+    updateSheet();
+    return;
+  }
+  processAll();
+}
+
+/** Where each part that moves belongs on wide screens. */
+const homes = new Map();
+
+/** Phones keep the photo list, saving and the frame's texts in dialogs, and Undo at the top. */
+function arrange() {
+  const phone = phoneLayout.matches;
+  for (const part of document.querySelectorAll('[data-dialog]')) {
+    if (!homes.has(part)) {
+      const mark = document.createComment(part.dataset.dialog);
+      part.before(mark);
+      homes.set(part, mark);
+    }
+    if (phone) $(part.dataset.dialog).append(part);
+    else homes.get(part).after(part);
+  }
+  if (phone) els.closePhotos.after(els.history);
+  else els.infoBar.prepend(els.history);
+  if (!phone) for (const dialog of [els.moreDialog, els.photosDialog, els.textDialog]) dialog.close();
+  if (state.cropping && phone !== (els.panel.dataset.tab === 'crop')) stopCrop();
+  else if (phone && els.panel.dataset.tab === 'crop') startCrop();
+  drawTiles();
+}
+
+/** Arrows, and which photo this is. */
+function updateNavigation() {
+  const n = state.items.length;
+  const index = state.items.indexOf(state.selected);
+  els.previous.hidden = index < 1 || state.cropping;
+  els.next.hidden = index < 0 || index === n - 1 || state.cropping;
+  els.photoCount.textContent = n ? `${index + 1} of ${n}` : '';
+  els.photoCount.setAttribute('aria-label', `Photo ${index + 1} of ${n}. Show all photos`);
+}
+
+/** @param {1 | -1} step */
+function stepPhoto(step) {
+  const item = state.items[state.items.indexOf(state.selected) + step];
+  if (!item || state.trying) return;
+  selectItem(item, { quiet: phoneLayout.matches });
+  if (!phoneLayout.matches || state.scopeTold) return;
+  state.scopeTold = true;
+  setStatus('Settings apply to all photos. Each photo has its own crop and title.');
 }
 
 function showSection(name) {
+  hideMessage();
   els.panel.dataset.tab = name;
   for (const tab of els.tabs.children) tab.setAttribute('aria-pressed', String(tab.dataset.show === name));
+  if (phoneLayout.matches) {
+    if (name === 'crop') startCrop();
+    else stopCrop();
+  }
+  updateInfoName();
+  drawTiles();
 }
 
 function updateQueueUi() {
@@ -546,10 +1034,18 @@ function updateQueueUi() {
   els.clear.disabled = busy || n === 0;
   els.addPhotos.disabled = busy || !state.renderer;
   els.addFolder.disabled = busy || !state.renderer;
+  for (const button of document.querySelectorAll('.add-more, #add-folder-more')) button.disabled = els.addPhotos.disabled;
+  els.closePhotos.disabled = busy;
+  els.done.disabled = busy || n === 0;
+  els.uploadResult.disabled = busy;
+  els.infoBar.hidden = n === 0;
   document.body.classList.toggle('has-photos', n > 0);
   updateScopeNote();
   updateFrameTexts();
   updateAiUi();
+  updateHistory();
+  updateNavigation();
+  updateSheet();
 }
 
 function updateScopeNote() {
@@ -608,7 +1104,7 @@ function addFiles(fileList) {
     els.queue.append(li);
     lazyThumbnail(thumb, file);
 
-    const item = { file, status: 'queued', button, stateEl, reasonEl, removeButton, thumb, savedKey: '', savedName: '', auto: null, title: '', exif: null };
+    const item = { file, status: 'queued', button, stateEl, reasonEl, removeButton, thumb, savedKey: '', savedName: '', auto: null, title: '', exif: null, edit: null, size: null };
     button.addEventListener('click', () => selectItem(item));
     removeButton.addEventListener('click', () => removeItem(item));
     setItemStatus(item, 'queued');
@@ -619,7 +1115,12 @@ function addFiles(fileList) {
   if (added) forgetCleared();
   els.showFailed.hidden = true;
   updateQueueUi();
-  if (wasEmpty && added) showSection('adjust');
+  if (wasEmpty && added) {
+    showSection('adjust');
+    state.history.reset(takeSnapshot());
+  }
+  if (added) state.sheetClosed = true; // what still waits is offered again after the next run
+  updateSheet();
   if (!state.selected && state.items.length) selectItem(state.items[0], { quiet: true });
 
   const skipped = [];
@@ -662,7 +1163,8 @@ function clearItems() {
   state.selected = null;
   state.previewToken++;
   endZoom();
-  els.zoom.hidden = els.compare.hidden = true;
+  stopCrop();
+  state.history.reset(null);
   state.previewBitmap?.close();
   state.previewBitmap = null;
   els.queue.replaceChildren();
@@ -673,7 +1175,8 @@ function clearItems() {
   els.progress.hidden = true;
   els.showFailed.hidden = true;
   updateQueueUi();
-  showSection('photos');
+  showSection('adjust');
+  els.photosDialog.close();
   setStatus(`Cleared ${plural(state.cleared.items.length, 'photo')}.`);
   els.undoClear.hidden = false;
   els.undoClear.focus();
@@ -686,6 +1189,7 @@ function undoClear() {
   forgetCleared();
   state.items = items;
   els.queue.append(...items.map((item) => item.button.parentElement));
+  state.history.reset(takeSnapshot());
   refreshSaved();
   updateQueueUi();
   if (selected) selectItem(selected, { quiet: true });
@@ -700,12 +1204,29 @@ function selectItem(item, { quiet = false } = {}) {
   state.tryPoint = { x: 0.5, y: 0.5 };
   item.button.setAttribute('aria-current', 'true');
   updateFrameTexts();
+  updateNavigation();
   showPreview(item, quiet);
 }
 
-async function showPreview(item, quiet) {
-  const { file } = item;
+/** How much of a photo's size the preview needs to fill the space on screen after its crop, 0..1. */
+function previewScaleFor(size, edit) {
+  const dpr = window.devicePixelRatio || 1;
+  const box = els.stage.getBoundingClientRect();
+  // On phones the photo grows and shrinks with the tools under it.
+  const boxHeight = phoneLayout.matches ? Math.max(box.height, window.innerHeight * 0.6) : box.height;
+  const plan = planEdit(size.width, size.height, edit);
+  const fitted = fitWithin(plan.width, plan.height, Math.min(MAX_PREVIEW_EDGE, Math.max(320, box.width * dpr)), Math.min(MAX_PREVIEW_EDGE, Math.max(320, boxHeight * dpr)));
+  const limit = Math.min(MAX_CROPPED_EDGE, getRenderer().maxTextureSize);
+  return Math.min(1, fitted.width / plan.width, limit / size.width, limit / size.height);
+}
+
+function showPreview(item, quiet) {
   const token = ++state.previewToken;
+  state.previewChain = state.previewChain.then(() => (token === state.previewToken ? readPreview(item, quiet, token) : undefined));
+}
+
+async function readPreview(item, quiet, token) {
+  const { file } = item;
   let full;
   try {
     item.exif ??= await readExif(file);
@@ -715,23 +1236,21 @@ async function showPreview(item, quiet) {
     if (token !== state.previewToken) return;
     endZoom();
     els.preview.hidden = true;
-    els.zoom.hidden = els.compare.hidden = true;
+    els.cropArea.hidden = true;
+    els.zoom.disabled = els.compare.disabled = true;
     setStatus(`Cannot preview ${file.name}: ${decodeError(file, e).message}`, true);
     return;
   }
 
   try {
     const renderer = getRenderer();
-    const dpr = window.devicePixelRatio || 1;
-    const box = els.stage.getBoundingClientRect();
-    const limit = Math.min(MAX_PREVIEW_EDGE, renderer.maxTextureSize);
-    const size = fitWithin(
-      full.width,
-      full.height,
-      Math.min(limit, Math.max(320, box.width * dpr)),
-      Math.min(limit, Math.max(320, box.height * dpr)),
-    );
-    const preview = await createImageBitmap(full, { resizeWidth: size.width, resizeHeight: size.height, resizeQuality: 'high' });
+    item.size = { width: full.width, height: full.height };
+    const scale = previewScaleFor(item.size, shownEdit());
+    const preview = await createImageBitmap(full, {
+      resizeWidth: Math.max(1, Math.round(full.width * scale)),
+      resizeHeight: Math.max(1, Math.round(full.height * scale)),
+      resizeQuality: 'high',
+    });
     if (token !== state.previewToken) {
       preview.close();
       return;
@@ -740,17 +1259,20 @@ async function showPreview(item, quiet) {
     endZoom();
     state.previewBitmap?.close();
     state.previewBitmap = preview;
+    state.previewScale = scale;
     renderer.setImage(preview);
-    renderer.setFrame(selectedFrame());
+    showEdit();
     item.auto ??= autoParams(full, () => document.createElement('canvas'));
     showAuto();
     els.preview.setAttribute('aria-label', `Preview of ${file.name}`);
-    els.zoom.hidden = els.compare.hidden = false;
     els.preview.hidden = false;
     els.dropHint.hidden = true;
+    els.zoom.disabled = false;
     els.compare.disabled = false;
     els.reset.disabled = false;
+    updateCropTools();
     scheduleRender();
+    drawTiles();
     if (!state.running && !quiet) {
       setStatus(`${file.name}: ${full.width} x ${full.height} (${((full.width * full.height) / 1e6).toFixed(1)} MP)`);
     }
@@ -778,18 +1300,18 @@ function zoomOut() {
   if (!state.zoom) return;
   endZoom();
   state.renderer.setImage(state.previewBitmap);
-  state.renderer.setFrame(selectedFrame());
-  scheduleRender();
+  showEdit();
 }
 
-/** Centers the 100% view on a point in image pixels. */
+/** Centers the 100% view on a point in pixels of the cropped photo. */
 function showArea(centerX, centerY) {
   const { zoom } = state;
   const dpr = window.devicePixelRatio || 1;
   const style = getComputedStyle(els.stage);
   const width = (els.stage.clientWidth - parseFloat(style.paddingLeft) * 2) * dpr;
   const height = (els.stage.clientHeight - parseFloat(style.paddingTop) * 2) * dpr;
-  zoom.area = visibleArea(centerX, centerY, width, height, zoom.image.width, zoom.image.height);
+  const { plan } = state.renderer;
+  zoom.area = visibleArea(centerX, centerY, width, height, plan.width, plan.height);
   state.renderer.setView(zoom.area);
   els.preview.style.width = `${zoom.area.w / dpr}px`;
   scheduleRender();
@@ -797,19 +1319,20 @@ function showArea(centerX, centerY) {
 
 /** Shows the photo at 100% from the same full-size image and shader as export. @param {{ x: number, y: number }} point 0..1 */
 async function zoomIn(point) {
-  if (!state.selected || state.zoom) return;
+  if (!state.selected || state.zoom || state.cropping) return;
   const { file } = state.selected;
   const token = state.previewToken;
   try {
     const { image } = await decode(file, state.renderer.maxTextureSize, Infinity);
-    if (token !== state.previewToken || state.zoom) {
+    if (token !== state.previewToken || state.zoom || state.cropping) {
       image.close();
       return;
     }
     state.zoom = { image, area: null };
     state.renderer.setFrame(null);
     state.renderer.setImage(image);
-    showArea(point.x * image.width, point.y * image.height);
+    const { plan } = state.renderer;
+    showArea(point.x * plan.width, point.y * plan.height);
     if (state.renderer.gl.getError()) {
       zoomOut();
       throw new Error('not enough graphics memory');
@@ -845,8 +1368,9 @@ function photoPoint(event) {
     const inside = (v) => Math.min(1, Math.max(0, v));
     return { x: inside((x * place.width - place.x) / view.w), y: inside((y * place.height - place.y) / view.h) };
   }
-  const { image, area } = state.zoom;
-  return { x: (area.x + x * area.w) / image.width, y: (area.y + y * area.h) / image.height };
+  const { area } = state.zoom;
+  const { plan } = state.renderer;
+  return { x: (area.x + x * area.w) / plan.width, y: (area.y + y * area.h) / plan.height };
 }
 
 // ---- Output folder ----
@@ -976,7 +1500,7 @@ async function retryUpload() {
 /** @param {boolean} [restored] true for files kept from before a page reload @param {SafePlaceTarget[]} [uploads] */
 function setResults(files, restored = false, uploads = []) {
   state.results = files?.length ? { files, next: 0, unsaved: true, restored, uploads } : null;
-  els.actionBar.classList.remove('saved');
+  state.sheetClosed = false;
   updateResults();
 }
 
@@ -984,6 +1508,7 @@ function updateResults() {
   const { results } = state;
   els.results.hidden = !results;
   updateProcessButton();
+  updateSheet();
   if (!results) return;
   const file = results.files[results.next];
   const what = file.name.endsWith('.zip') ? 'ZIP' : 'photo';
@@ -995,6 +1520,7 @@ function updateResults() {
   els.downloadResult.hidden = !results.share;
   els.discardResult.hidden = !results.restored;
   els.retryUpload.hidden = !results.unsaved || !results.uploads.length;
+  els.uploadResult.hidden = !results.unsaved || !results.entries;
 }
 
 /** Moves on to the next part, or marks the photos saved after the last one. */
@@ -1033,11 +1559,33 @@ async function saveResult() {
     // Only here: a plain download gives no sign that it worked, so its stored copy stays until the next run.
     if (!results.unsaved) {
       dropStoredResults();
-      els.actionBar.classList.add('saved', 'quiet'); // phones hide the bar until there is something to do or read
+      closeSheet();
     }
   } catch (e) {
     if (e?.name !== 'AbortError') setStatus(`Could not open the share menu (${errorText(e)}). Use Download instead.`, true);
   }
+}
+
+/** Uploads finished photos that were kept here to save. */
+async function uploadResult() {
+  const { results } = state;
+  setStatus('Uploading...');
+  const target = new SafePlaceTarget(ZIP_NAME, els.overwrite.checked);
+  let count = 0;
+  for (const { name, data, type } of results.entries) {
+    const { kept } = await target.save(name, new Blob([data], { type }));
+    if (!kept) count++;
+  }
+  if (state.results !== results) return;
+  if (count < results.entries.length) {
+    setStatus(`${count} of ${results.entries.length} uploaded; the rest: ${target.problem || 'cut off'}. Everything is still here to save.`, true);
+    return;
+  }
+  results.next = results.files.length - 1;
+  resultSaved();
+  await dropStoredResults();
+  closeSheet();
+  setStatus(`Saved ${plural(count, 'photo')} to Safe Place.`);
 }
 
 function discardResult() {
@@ -1069,7 +1617,7 @@ async function offerResume() {
 /** Puts the interrupted run's photos and settings back, then carries on. */
 async function resumeRun() {
   const { job } = state;
-  const { params, format, quality, frame, titles, ai } = job.settings;
+  const { params, format, quality, frame, titles, edits, ai } = job.settings;
   if (!state.manifest) {
     setStatus('The AI model list is still loading. Try again in a moment.', true);
     return;
@@ -1101,6 +1649,7 @@ async function resumeRun() {
   for (const item of state.items) {
     item.jobIndex = job.photos.find(({ file }) => file === item.file).index;
     item.title = titles?.[item.jobIndex] ?? '';
+    item.edit = edits?.[item.jobIndex] ?? null;
   }
   updateFrameTexts();
   setJob(null);
@@ -1169,6 +1718,7 @@ async function processAll({ resume = false } = {}) {
   const frame = frameSettings();
   // As they are now: titles can be edited while the run goes on.
   const titles = new Map(items.map((item) => [item, item.title]));
+  const edits = new Map(items.map((item) => [item, isPlain(item.edit) ? null : item.edit]));
   const savedKeys = new Map(items.map((item) => [item, settingsKey(item)]));
   const useAi = aiChoice() !== 'off' && Boolean(state.manifest);
   const ai = useAi ? aiSettings() : null;
@@ -1182,6 +1732,8 @@ async function processAll({ resume = false } = {}) {
   setResults(null);
   setJob(null);
   if (isMobile) zoomOut(); // frees the full-size photo
+  if (phoneLayout.matches && state.cropping) showSection('adjust');
+  state.sheetClosed = false;
 
   setRunning(true);
   state.cancelRequested = false;
@@ -1218,7 +1770,7 @@ async function processAll({ resume = false } = {}) {
           item.jobIndex = index;
         });
         setStatus('Preparing...');
-        const settings = { params, format: options.type, quality: els.quality.value, frame, titles: items.map((item) => item.title), ai: { mode: ai.mode, scale: ai.scale, strength: ai.strength, versionId: ai.version.id } };
+        const settings = { params, format: options.type, quality: els.quality.value, frame, titles: items.map((item) => item.title), edits: items.map((item) => edits.get(item)), ai: { mode: ai.mode, scale: ai.scale, strength: ai.strength, versionId: ai.version.id } };
         // Without room to store the photos the run still works; it just cannot continue after a reload.
         await saveJob(settings, items.map((item) => item.file)).catch(() => dropJob());
       }
@@ -1236,7 +1788,7 @@ async function processAll({ resume = false } = {}) {
         const output = { ...options, frame: frameFor(frame, titles.get(item), item.exif) };
         if (useAi) {
           const adjusted = await runner.run(
-            { file: item.file, params, options: { ...options, output: 'bitmap', maxPixels: aiInputLimit(ai) } },
+            { file: item.file, params, options: { ...options, edit: edits.get(item), output: 'bitmap', maxPixels: aiInputLimit(ai) } },
             () => setItemStatus(item, 'working'),
           );
           setItemStatus(item, 'enhancing');
@@ -1255,7 +1807,7 @@ async function processAll({ resume = false } = {}) {
           if (result.resized || (isMobile && adjusted.resized)) notes.add(`some photos were reduced before AI to keep results under ${megapixels(MAX_OUTPUT_PIXELS)} MP`);
           else if (adjusted.resized) notes.add("some photos were downscaled to fit this device's limits");
         } else {
-          result = await runner.run({ file: item.file, params, options: output }, () => setItemStatus(item, 'working'));
+          result = await runner.run({ file: item.file, params, options: { ...output, edit: edits.get(item) } }, () => setItemStatus(item, 'working'));
           if (result.resized) notes.add("some photos were downscaled to fit this device's limits");
         }
         setItemStatus(item, 'saving');
@@ -1302,10 +1854,14 @@ async function processAll({ resume = false } = {}) {
     if (cancelled) parts.push(`${cancelled} cancelled`);
     parts.push(...notes);
     setStatus(`${parts.join('; ')}.`, allFailed || failedUploads > 0);
-    // On phones only the message stays, as after sharing: the photos are known to be saved.
-    if (target instanceof SafePlaceTarget && saved && !state.results) els.actionBar.classList.add('saved');
+    // Not with photos from before or in a ZIP: those are not all in entries.
+    if (state.results && !kept.length && target instanceof ZipTarget && !before) {
+      state.results.entries = target.entries;
+      updateResults();
+    }
     els.showFailed.hidden = failed === 0;
     els.showFailed.textContent = `${failed} failed: show why`;
+    updateSheet();
   } catch (e) {
     setResults(kept, false, keptUploads);
     setStatus(`Processing stopped: ${errorText(e)}`, true);
@@ -1412,6 +1968,8 @@ function updateAiUi() {
   els.aiLevelRow.hidden = aiChoice() !== 'denoise';
   els.aiScaleRow.hidden = aiChoice() !== 'upscale';
   els.aiTry.disabled = !on || busy || !state.selected;
+  updateInfoName();
+  strengthRuler.show();
   els.stage.classList.toggle('can-try', !els.aiTry.disabled);
   if (!on) return;
 
@@ -1458,9 +2016,10 @@ function drawTo(canvas, image, width, height) {
 /** Runs AI on a small area of the selected photo, at full resolution, and shows it next to the original. */
 async function tryAi(at) {
   if (state.running || state.trying || !state.selected) return;
-  const { file } = state.selected;
+  const { file, edit } = state.selected;
   const { zoom } = state;
-  const point = at ?? (zoom ? { x: (zoom.area.x + zoom.area.w / 2) / zoom.image.width, y: (zoom.area.y + zoom.area.h / 2) / zoom.image.height } : state.tryPoint);
+  const { plan } = state.renderer;
+  const point = at ?? (zoom ? { x: (zoom.area.x + zoom.area.w / 2) / plan.width, y: (zoom.area.y + zoom.area.h / 2) / plan.height } : state.tryPoint);
   const ai = aiSettings();
   const params = jobParams();
   state.trying = true;
@@ -1471,7 +2030,7 @@ async function tryAi(at) {
     setStatus(`Trying ${ai.label} on ${file.name}...`);
     state.runner ??= createRunner();
     const runner = await state.runner;
-    const { bitmap, width, height } = await runner.run({ file, params, options: { output: 'bitmap', maxPixels: aiInputLimit(ai) } });
+    const { bitmap, width, height } = await runner.run({ file, params, options: { edit, output: 'bitmap', maxPixels: aiInputLimit(ai) } });
     const w = Math.min(TRY_SIZE, width);
     const h = Math.min(TRY_SIZE, height);
     const x = Math.round(Math.min(width - w, Math.max(0, point.x * width - w / 2)));
@@ -1561,15 +2120,21 @@ function onTaps(target, { single, double }) {
   });
 }
 
-els.controls.addEventListener('input', (event) => {
-  if (sliders.includes(event.target)) {
-    leaveAuto();
-    slidersChanged(true);
-    return;
-  }
-  updateOutputs();
-  refreshSaved(event.target.type === 'range');
-});
+// The dialogs hold parts of the form on phones.
+const forms = [els.controls, els.moreDialog, els.textDialog];
+for (const form of forms) {
+  form.addEventListener('input', ({ target }) => {
+    if (sliders.includes(target)) {
+      leaveAuto();
+      delete state.dialsOff[target.id];
+      slidersChanged(true);
+      return;
+    }
+    if (target === els.straighten) changeEdit({ angle: Number(target.value) }, true);
+    updateOutputs();
+    refreshSaved(target.type === 'range' || target.type === 'text');
+  });
+}
 for (const slider of sliders) {
   onTaps(slider.closest('.control'), {
     double: () => {
@@ -1582,13 +2147,17 @@ for (const slider of sliders) {
 els.controls.addEventListener('submit', (event) => event.preventDefault());
 
 els.reset.addEventListener('click', () => {
+  for (const item of state.items) item.edit = null;
   state.auto = false;
   state.lastStyle = '';
   els.frame.value = 'none';
   tickDetails();
   rememberFrame();
   updateFrame();
+  if (state.zoom) zoomOut();
+  showEdit();
   showParams(DEFAULT_PARAMS);
+  els.moreDialog.close();
 });
 
 // Before/after: hold with pointer, or hold Space/Enter while the button has focus.
@@ -1613,8 +2182,16 @@ els.saveMode.addEventListener('change', () => {
   updateFolderUi();
 });
 els.overwrite.addEventListener('change', () => writePref(OVERWRITE_KEY, els.overwrite.checked ? null : 'off'));
-els.openGallery.addEventListener('click', () => withSafePlace(showGallery));
-els.sync.addEventListener('click', () => withSafePlace(syncSettings));
+// The message about it is behind the dialog on phones.
+els.openGallery.addEventListener('click', () => {
+  els.moreDialog.close();
+  withSafePlace(showGallery);
+});
+els.sync.addEventListener('click', () => {
+  els.moreDialog.close();
+  withSafePlace(syncSettings);
+});
+els.uploadResult.addEventListener('click', () => withSafePlace(uploadResult));
 els.retryUpload.addEventListener('click', () => withSafePlace(retryUpload));
 // Back from signing in on Safe Place in another tab.
 window.addEventListener('focus', async () => {
@@ -1639,7 +2216,7 @@ els.styleCancel.addEventListener('click', () => els.styleDialog.close());
 els.frame.addEventListener('change', tickDetails);
 for (const control of [els.frame, els.frameWidth]) control.addEventListener('change', updateFrame);
 for (const control of [els.frame, els.frameWidth]) control.addEventListener('change', rememberFrame);
-els.frameText.addEventListener('input', (event) => {
+els.frameFields.addEventListener('input', (event) => {
   const { id, value } = event.target;
   state.detailsTicked = false; // the user's own choice from here on
   if (event.target === els.textTitle && state.selected) state.selected.title = value;
@@ -1710,9 +2287,108 @@ els.preview.addEventListener('keydown', (event) => {
   event.preventDefault();
 });
 els.zoom.addEventListener('click', () => (state.zoom ? zoomOut() : zoomIn(state.tryPoint)));
-new ResizeObserver(() => {
+const watchSize = new ResizeObserver(() => {
   if (state.zoom?.area) panBy(0, 0);
-}).observe(els.stage);
+  placeCropBox();
+});
+watchSize.observe(els.stage);
+watchSize.observe(els.preview);
+
+// Swiping sideways over the photo, or beside it, shows the next one. The photo follows the finger.
+let swipe = null;
+els.stage.addEventListener('pointerdown', (event) => {
+  swipe = null;
+  if (event.pointerType !== 'touch' || !event.isPrimary || state.zoom || state.cropping || state.trying || state.items.length < 2) return;
+  if (event.target.closest('button')) return;
+  swipe = { id: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, on: false };
+});
+els.stage.addEventListener('pointermove', (event) => {
+  if (swipe?.id !== event.pointerId) return;
+  swipe.dx = event.clientX - swipe.x;
+  if (!swipe.on) {
+    if (Math.abs(swipe.dx) < 8) return;
+    if (Math.abs(event.clientY - swipe.y) > Math.abs(swipe.dx)) {
+      swipe = null;
+      return;
+    }
+    swipe.on = true;
+    drag = { moved: true }; // no tap for AI or zoom at the end
+    els.stage.setPointerCapture(event.pointerId);
+  }
+  const atEnd = !state.items[state.items.indexOf(state.selected) - Math.sign(swipe.dx)];
+  els.preview.style.transform = `translateX(${atEnd ? swipe.dx / 4 : swipe.dx}px)`;
+});
+for (const type of ['pointerup', 'pointercancel']) {
+  els.stage.addEventListener(type, (event) => {
+    if (swipe?.id !== event.pointerId) return;
+    const { dx, on } = swipe;
+    swipe = null;
+    els.preview.style.transform = '';
+    if (on && type === 'pointerup' && Math.abs(dx) > SWIPE_PX) stepPhoto(dx < 0 ? 1 : -1);
+  });
+}
+els.previous.addEventListener('click', () => stepPhoto(-1));
+els.next.addEventListener('click', () => stepPhoto(1));
+
+window.addEventListener('keydown', (event) => {
+  if (event.defaultPrevented || document.querySelector('dialog[open]')) return;
+  const typing = event.target.closest?.('input[type="text"], textarea');
+  const key = event.key.toLowerCase();
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && (key === 'z' || key === 'y') && !typing) {
+    event.preventDefault();
+    travel(key === 'y' || event.shiftKey ? 'redo' : 'undo');
+  } else if ((key === 'arrowleft' || key === 'arrowright') && !state.zoom && !state.cropping && !event.ctrlKey && !event.metaKey && !event.altKey && !event.target.closest?.('input, select, [role="slider"]')) {
+    stepPhoto(key === 'arrowright' ? 1 : -1);
+  }
+});
+els.undo.addEventListener('click', () => travel('undo'));
+els.redo.addEventListener('click', () => travel('redo'));
+
+els.cropToggle.addEventListener('click', () => (state.cropping ? stopCrop() : startCrop()));
+$('turn-left').addEventListener('click', () => changeEdit(turnEdit(selectedEdit(), -1)));
+$('turn-right').addEventListener('click', () => changeEdit(turnEdit(selectedEdit(), 1)));
+els.shapes.addEventListener('click', (event) => {
+  const shape = event.target.dataset.shape;
+  if (shape && state.selected?.size) setShape(shape, photoIsWide());
+});
+els.flipShape.addEventListener('click', () => setShape(selectedEdit().shape, !selectedEdit().wide));
+els.cropReset.addEventListener('click', () => changeEdit(NO_EDIT));
+
+els.dials.addEventListener('click', (event) => {
+  const dial = event.target.closest('.dial');
+  if (dial) tapDial(dial.dataset.slider);
+});
+els.original.addEventListener('click', () => {
+  state.auto = false;
+  state.lastStyle = '';
+  showParams(DEFAULT_PARAMS);
+});
+els.closePhotos.addEventListener('click', clearItems);
+els.photoCount.addEventListener('click', () => els.photosDialog.showModal());
+els.more.addEventListener('click', () => els.moreDialog.showModal());
+els.editText.addEventListener('click', () => els.textDialog.showModal());
+els.done.addEventListener('click', tapDone);
+els.editMore.addEventListener('click', () => {
+  hideMessage();
+  closeSheet();
+});
+els.status.addEventListener('click', () => {
+  if (phoneLayout.matches && document.body.classList.contains('has-photos') && !document.body.classList.contains('finishing')) setStatus('');
+});
+els.queue.addEventListener('click', (event) => {
+  if (event.target.closest('.item')) els.photosDialog.close();
+});
+for (const button of document.querySelectorAll('.add-more')) {
+  button.addEventListener('click', () => {
+    button.closest('dialog').close();
+    els.addPhotos.click();
+  });
+}
+$('add-folder-more').addEventListener('click', () => {
+  els.moreDialog.close();
+  els.addFolder.click();
+});
+phoneLayout.addEventListener('change', arrange);
 els.aiVersion.addEventListener('change', () => {
   saveVersionChoice(els.aiVersion.value, state.manifest);
   state.ai.info = null;
@@ -1732,16 +2408,17 @@ els.saveResult.addEventListener('click', saveResult);
 els.downloadResult.addEventListener('click', downloadResult);
 els.discardResult.addEventListener('click', discardResult);
 els.showFailed.addEventListener('click', () => {
-  showSection('photos');
+  if (phoneLayout.matches) els.photosDialog.showModal();
   const item = state.items.find((i) => i.status === 'failed');
   item?.button.parentElement.scrollIntoView({ block: 'center' });
   item?.button.focus();
 });
 els.tabs.addEventListener('click', (event) => {
-  if (event.target.dataset.show) showSection(event.target.dataset.show);
+  const tab = event.target.closest('[data-show]');
+  if (tab) showSection(tab.dataset.show);
 });
 // After the per-control handlers, which may adjust other AI fields.
-els.controls.addEventListener('change', () => refreshSaved());
+for (const form of forms) form.addEventListener('change', () => refreshSaved());
 window.addEventListener('beforeunload', (event) => {
   if (state.running || state.results?.unsaved) event.preventDefault();
 });
@@ -1807,6 +2484,11 @@ if (isMobile) {
   $('reset-hint').textContent = "Double-tap a slider's name to reset it.";
   $('drop-text').textContent = 'Tap here to add photos.';
 }
+listFrames();
+chooseDial(state.dial);
+straightenRuler.use(els.straighten, { label: 'Straighten', ticks: 30, major: 5, describe: degrees });
+strengthRuler.use(els.aiStrength, { label: 'AI strength', ticks: 18, major: 6, describe: (value) => `${value}%` });
+arrange();
 updateOutputs();
 $('text-author').value = readPref(AUTHOR_KEY) ?? '';
 restoreFrame();

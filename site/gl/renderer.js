@@ -1,6 +1,7 @@
 import vertexSource from '../shaders/fullscreen.vert.js';
 import fragmentSource from '../shaders/adjust.frag.js';
 import { drawCaption } from '../lib/caption.js';
+import { planEdit } from '../lib/crop.js';
 import { placeInFrame } from '../lib/frame.js';
 
 export const DEFAULT_PARAMS = Object.freeze({
@@ -11,7 +12,8 @@ export const DEFAULT_PARAMS = Object.freeze({
   denoise: 0,
 });
 
-const UNIFORMS = ['u_view', 'u_image', 'u_texel', 'u_exposure', 'u_contrast', 'u_saturation', 'u_sharpen', 'u_denoise', 'u_bypass'];
+const SAME_PLACE = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+const UNIFORMS = ['u_map', 'u_image', 'u_texel', 'u_exposure', 'u_contrast', 'u_saturation', 'u_sharpen', 'u_denoise', 'u_bypass'];
 
 /** WebGL2 adjustment pipeline that draws one image into one canvas. */
 export class Renderer {
@@ -25,6 +27,9 @@ export class Renderer {
     this.source = null;
     /** The image's own size; a closed source no longer tells. */
     this.size = null;
+    this.edit = null;
+    /** The picture after crop, turn and straighten, see planEdit. */
+    this.plan = null;
     this.view = null;
     this.frame = null;
     /** The photo's place on the canvas, see placeInFrame. */
@@ -57,10 +62,18 @@ export class Renderer {
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
     if (closeSource) source.close();
-    this.setView({ x: 0, y: 0, w: this.size.width, h: this.size.height });
+    this.setEdit(this.edit);
   }
 
-  /** Shows only this part of the image, in image pixels, one per canvas pixel. */
+  /** Crops, turns and straightens. Shows the whole result. @param {import('../lib/crop.js').Edit | null} edit */
+  setEdit(edit) {
+    this.edit = edit;
+    if (!this.size) return;
+    this.plan = planEdit(this.size.width, this.size.height, edit);
+    this.setView({ x: 0, y: 0, w: this.plan.width, h: this.plan.height });
+  }
+
+  /** Shows only this part of the cropped picture, in its pixels, one per canvas pixel. */
   setView(view) {
     this.view = view;
     this.place = placeInFrame(view.w, view.h, this.frame);
@@ -78,7 +91,7 @@ export class Renderer {
 
   /** @param {typeof DEFAULT_PARAMS} params @param {boolean} [bypass] draw the untouched image */
   render(params, bypass = false) {
-    const { gl, loc, source, size, view, place } = this;
+    const { gl, loc, source, size, plan, view, place } = this;
     if (!source || gl.isContextLost()) return;
     if (place.color) {
       const [r, g, b] = [1, 3, 5].map((i) => parseInt(place.color.slice(i, i + 2), 16) / 255);
@@ -92,7 +105,9 @@ export class Renderer {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.uniform1i(loc.u_image, 0);
-    gl.uniform4f(loc.u_view, view.x / size.width, view.y / size.height, view.w / size.width, view.h / size.height);
+    const [ux, uy, , vx, vy, , ox, oy] = plan.map;
+    const [x, y, w, h] = [view.x / plan.width, view.y / plan.height, view.w / plan.width, view.h / plan.height];
+    gl.uniformMatrix3fv(loc.u_map, false, [ux * w, uy * w, 0, vx * h, vy * h, 0, ox + ux * x + vx * y, oy + uy * x + vy * y, 1]);
     gl.uniform2f(loc.u_texel, 1 / size.width, 1 / size.height);
     gl.uniform1f(loc.u_exposure, params.exposure);
     gl.uniform1f(loc.u_contrast, params.contrast);
@@ -104,7 +119,7 @@ export class Renderer {
     if (!place.lines.length) return;
     gl.viewport(0, 0, place.width, place.band);
     gl.bindTexture(gl.TEXTURE_2D, this.captionTexture);
-    gl.uniform4f(loc.u_view, 0, 0, 1, 1);
+    gl.uniformMatrix3fv(loc.u_map, false, SAME_PLACE);
     gl.uniform1i(loc.u_bypass, 1);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }

@@ -16,52 +16,76 @@
   <script type="module" src="app.js"></script>
 </head>
 <body>
+  <!-- On phones with photos, a bar like a photo editor's: the buttons marked phone-edit show instead of the title. -->
   <header>
     <h1>Photo Finer</h1>
     <p class="tagline">Runs in your browser. Photos stay on your device unless you save them to Safe Place.</p>
+    <button id="close-photos" type="button" class="round phone-edit" aria-label="Close the photos" title="Close the photos"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <button id="photo-count" type="button" class="photo-count phone-edit" aria-haspopup="dialog"></button>
     <button id="add-photos" type="button" class="button primary">Add photos</button>
     <button id="add-folder" type="button" class="button">Add folder</button>
+    <button id="more" type="button" class="round phone-only" aria-label="More: photos, saving and Safe Place" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle class="solid" cx="5" cy="12" r="1.8"/><circle class="solid" cx="12" cy="12" r="1.8"/><circle class="solid" cx="19" cy="12" r="1.8"/></svg></button>
+    <button id="done" type="button" class="round primary phone-edit" aria-label="Done"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M5 13l5 5L20 6"/></svg></button>
     <input id="file-input" type="file" accept="image/*" multiple hidden>
     <input id="folder-input" type="file" webkitdirectory multiple hidden>
   </header>
 
   <main>
-    <section id="stage" class="stage" aria-label="Photo preview">
-      <div id="drop-hint" class="drop-hint">
-        <p id="drop-text">Drop photos here, or click to add them.</p>
+    <div class="photo-side">
+      <section id="stage" class="stage" aria-label="Photo preview">
+        <div id="drop-hint" class="drop-hint">
+          <p id="drop-text">Drop photos here, or click to add them.</p>
+        </div>
+        <canvas id="preview" role="img" aria-label="Photo preview" hidden></canvas>
+        <div id="crop-area" class="crop-area" hidden></div>
+        <button id="previous" type="button" class="round nav" aria-label="Previous photo" hidden><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <button id="next" type="button" class="round nav" aria-label="Next photo" hidden><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+      </section>
+      <div id="info-bar" class="info-bar" hidden>
+        <!-- In the header on phones. -->
+        <div id="history" class="history" role="group" aria-label="Undo and redo">
+          <button id="undo" type="button" class="round" aria-label="Undo" title="Undo" disabled><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M9 5L4 10l5 5M4 10h10a5 5 0 0 1 0 10h-2"/></svg></button>
+          <button id="redo" type="button" class="round" aria-label="Redo" title="Redo" disabled><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M15 5l5 5-5 5M20 10H10a5 5 0 0 0 0 10h2"/></svg></button>
+        </div>
+        <button id="compare" type="button" class="round compare" aria-label="Hold to compare" title="Hold to see the photo without changes" disabled><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+        <span id="info-name" class="info-name"></span>
+        <button id="zoom" type="button" class="button zoom" aria-pressed="false"><span class="long"></span><span class="short"></span></button>
       </div>
-      <canvas id="preview" role="img" aria-label="Photo preview" hidden></canvas>
-      <!-- The short zoom label is for phones, where the button would cover the photo. -->
-      <button id="compare" type="button" class="button compare" aria-label="Hold to compare" title="Hold to see the photo without changes" disabled hidden><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button>
-      <button id="zoom" type="button" class="button zoom" aria-pressed="false" hidden><span class="long"></span><span class="short"></span></button>
-    </section>
+    </div>
 
-    <aside id="panel" class="panel" data-tab="photos" aria-label="Photos and adjustments">
-      <!-- Shown on phones only, where one section fits at a time. -->
-      <nav id="tabs" class="tabs" aria-label="Panel sections">
-        <button type="button" data-show="photos" aria-pressed="true">Photos</button>
-        <button type="button" data-show="adjust" aria-pressed="false">Adjust</button>
-        <button type="button" data-show="ai" aria-pressed="false">AI</button>
-        <button type="button" data-show="export" aria-pressed="false">Export</button>
-      </nav>
-
+    <aside id="panel" class="panel" data-tab="adjust" aria-label="Photos and adjustments">
       <div class="panel-scroll">
-      <section class="queue" data-section="photos" aria-label="Photo list">
+      <!-- In a dialog on phones, as are the sections marked with data-dialog. -->
+      <section class="queue" data-dialog="photos-dialog" aria-label="Photo list">
         <div class="row queue-head">
           <h2>Photos <span id="count" class="count">0</span></h2>
           <button id="clear" type="button" class="button small" disabled>Clear</button>
         </div>
+        <p id="scope-note" class="hint" hidden></p>
         <ul id="queue" class="queue-list"></ul>
       </section>
 
       <form id="controls" class="controls" autocomplete="off">
+        <section class="controls" data-section="filters" aria-label="Filters">
+          <div class="styles" role="group" aria-label="Quick apply">
+            <button id="original" type="button" class="chip phone-only" aria-pressed="false"><canvas class="tile"></canvas><span>Original</span></button>
+            <button id="auto" type="button" class="chip" aria-pressed="false" title="Picks the sliders for each photo by measuring it"><canvas class="tile"></canvas><span>Auto</span></button>
+            <div id="style-list" class="style-list"></div>
+            <button id="save-style" type="button" class="chip add" disabled><span class="tile" aria-hidden="true">+</span><span>Save style</span></button>
+          </div>
+          <button id="delete-style" type="button" class="link delete-style" hidden></button>
+        </section>
+
         <section class="controls" data-section="adjust" aria-label="Adjust">
-        <p id="scope-note" class="hint" hidden></p>
-        <div class="styles" role="group" aria-label="Quick apply">
-          <button id="auto" type="button" class="chip" aria-pressed="false" title="Picks the sliders for each photo by measuring it">Auto</button>
-          <div id="style-list" class="style-list"></div>
-          <button id="save-style" type="button" class="chip add" disabled>+ Save style</button>
-        </div>
+          <div id="dials" class="dials phone-only" role="group" aria-label="What to adjust">
+            <button type="button" class="dial" data-slider="auto" aria-pressed="false" aria-label="Auto" title="Auto"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 20L15 9M14 4v3M12.500 5.500h3M19 9v3M17.500 10.500h3M8 4v2M7 5h2"/></svg></button>
+            <button type="button" class="dial" data-slider="exposure" aria-pressed="false" aria-label="Exposure" title="Exposure"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.600 5.600l1.400 1.400M17 17l1.400 1.400M5.600 18.400L7 17M17 7l1.400-1.400"/></svg><span class="value" hidden></span></button>
+            <button type="button" class="dial" data-slider="contrast" aria-pressed="false" aria-label="Contrast" title="Contrast"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path class="solid" d="M12 4a8 8 0 0 1 0 16z"/></svg><span class="value" hidden></span></button>
+            <button type="button" class="dial" data-slider="saturation" aria-pressed="false" aria-label="Saturation" title="Saturation"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 3s6 6.500 6 11a6 6 0 0 1-12 0c0-4.500 6-11 6-11z"/><path class="solid" d="M12 20a6 6 0 0 0 6-6h-6z"/></svg><span class="value" hidden></span></button>
+            <button type="button" class="dial" data-slider="sharpen" aria-pressed="false" aria-label="Sharpen" title="Sharpen"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 4l9 16H3zM12 4v16"/></svg><span class="value" hidden></span></button>
+            <button type="button" class="dial" data-slider="denoise" aria-pressed="false" aria-label="Denoise" title="Denoise"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle class="solid" cx="6" cy="6" r="1.6"/><circle class="solid" cx="12" cy="8" r="1.2"/><circle class="solid" cx="18" cy="6" r="1.6"/><circle class="solid" cx="8" cy="13" r="1.2"/><circle class="solid" cx="16" cy="13" r="1.6"/><circle class="solid" cx="6" cy="18" r="1.3"/><circle class="solid" cx="12" cy="18" r="1.6"/><circle class="solid" cx="18" cy="18" r="1.2"/></svg><span class="value" hidden></span></button>
+          </div>
+          <div id="ruler" class="ruler phone-only"><div></div></div>
         <div class="control">
           <label for="exposure">Exposure <output for="exposure"></output></label>
           <input id="exposure" name="exposure" type="range" min="-2" max="2" step="0.05" value="0">
@@ -82,7 +106,29 @@
           <label for="denoise">Denoise <output for="denoise"></output></label>
           <input id="denoise" name="denoise" type="range" min="0" max="1" step="0.01" value="0">
         </div>
-        <p id="reset-hint" class="hint">Double-click a slider to reset it.</p>
+          <p id="reset-hint" class="hint">Double-click a slider to reset it.</p>
+        </section>
+
+        <section class="controls" data-section="crop" aria-label="Crop and turn">
+          <button id="crop-toggle" type="button" class="button wide-only" aria-pressed="false">Crop and turn</button>
+          <div id="crop-tools" class="controls" hidden>
+            <div class="crop-row">
+              <button id="turn-left" type="button" class="round" aria-label="Turn left" title="Turn left"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="4" y="10" width="11" height="11" rx="1"/><path d="M12 3L9.500 5.500 12 8M9.500 5.500H15a4 4 0 0 1 4 4V12"/></svg></button>
+              <button id="turn-right" type="button" class="round" aria-label="Turn right" title="Turn right"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="9" y="10" width="11" height="11" rx="1"/><path d="M12 3l2.500 2.500L12 8M14.500 5.500H9a4 4 0 0 0-4 4V12"/></svg></button>
+              <button id="flip-shape" type="button" class="round" aria-label="Upright or wide shape" title="Upright or wide shape" disabled><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="3" y="8" width="12" height="13" rx="1"/><path d="M9 3h11a1 1 0 0 1 1 1v9M18.500 10.500L21 13l2.500-2.500" transform="translate(-1.500 0)"/></svg></button>
+              <div id="shapes" class="shapes" role="group" aria-label="Crop shape"><button type="button" class="chip shape" data-shape="free" aria-pressed="true">Free</button><button type="button" class="chip shape" data-shape="original" aria-pressed="false">Original</button><button type="button" class="chip shape" data-shape="1:1" aria-pressed="false">1:1</button><button type="button" class="chip shape" data-shape="4:5" aria-pressed="false">4:5</button><button type="button" class="chip shape" data-shape="3:2" aria-pressed="false">3:2</button><button type="button" class="chip shape" data-shape="4:3" aria-pressed="false">4:3</button><button type="button" class="chip shape" data-shape="16:9" aria-pressed="false">16:9</button></div>
+            </div>
+            <div class="control">
+              <label for="straighten">Straighten <output for="straighten"></output></label>
+              <input id="straighten" type="range" min="-15" max="15" step="0.1" value="0">
+              <div id="straighten-ruler" class="ruler phone-only"><div></div></div>
+            </div>
+            <button id="crop-reset" type="button" class="link">Reset crop</button>
+          </div>
+        </section>
+
+        <section class="controls" data-section="frame" aria-label="Frame">
+          <div id="frame-tiles" class="styles phone-only" role="group" aria-label="Frame"></div>
         <div class="row">
           <label for="frame">Frame</label>
           <select id="frame">
@@ -104,8 +150,10 @@
           </select>
         </div>
         <p id="frame-note" class="hint" hidden>This photo has no camera details. You can type them under Text on the frame.</p>
-        <details id="frame-text" class="advanced" hidden>
-          <summary>Text on the frame</summary>
+          <button id="edit-text" type="button" class="button phone-only" aria-haspopup="dialog" hidden>Text on the frame</button>
+          <details id="frame-text" class="advanced" hidden>
+            <summary>Text on the frame</summary>
+            <div id="frame-fields" class="frame-fields" data-dialog="text-dialog">
           <div class="row text-row">
             <label for="text-title">Title</label>
             <input id="text-title" type="text" maxlength="80" autocomplete="off">
@@ -135,13 +183,13 @@
             <input id="text-date" type="text" maxlength="80" autocomplete="off" aria-label="Date text">
           </div>
           <p id="text-note" class="hint"></p>
-        </details>
+            </div>
+          </details>
+        </section>
 
-        <div class="row">
+        <div class="row" data-dialog="more-dialog">
           <button id="reset" type="button" class="button" disabled>Reset all</button>
         </div>
-        <button id="delete-style" type="button" class="link delete-style" hidden></button>
-        </section>
 
         <fieldset class="export" data-section="ai">
           <legend>AI Enhance</legend>
@@ -174,6 +222,7 @@
           <div class="control">
             <label for="ai-strength">AI strength <output for="ai-strength"></output></label>
             <input id="ai-strength" type="range" min="10" max="100" step="5" value="100">
+            <div id="strength-ruler" class="ruler"><div></div></div>
           </div>
           <button id="ai-try" type="button" class="button" disabled>Try AI on this photo</button>
           <details class="advanced">
@@ -190,7 +239,7 @@
           </div>
         </fieldset>
 
-        <fieldset class="export" data-section="export">
+        <fieldset class="export" data-dialog="more-dialog">
           <legend>Export</legend>
           <div class="row">
             <label for="format">Format</label>
@@ -218,7 +267,7 @@
           <label id="overwrite-row" class="check"><input id="overwrite" type="checkbox" checked> Replace photos with the same name</label>
         </fieldset>
 
-        <fieldset class="export" data-section="export">
+        <fieldset class="export" data-dialog="more-dialog">
           <legend>Safe Place</legend>
           <div class="row">
             <button id="open-gallery" type="button" class="button">Gallery</button>
@@ -228,6 +277,15 @@
         </fieldset>
       </form>
       </div>
+
+      <!-- Phones only. -->
+      <nav id="tabs" class="tabs" aria-label="Tools">
+        <button type="button" data-show="adjust" aria-pressed="true"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="5"/><path d="M12 12l-3 3M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.300 1.300M17.700 17.700L19 19M5 19l1.300-1.300M17.700 6.300L19 5"/></svg><span>Adjust</span></button>
+        <button type="button" data-show="filters" aria-pressed="false"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="8.500" r="5"/><circle cx="8" cy="15" r="5"/><circle cx="16" cy="15" r="5"/></svg><span>Filters</span></button>
+        <button type="button" data-show="crop" aria-pressed="false"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M7 2v15h15M2 7h15v15"/></svg><span>Crop</span></button>
+        <button type="button" data-show="frame" aria-pressed="false"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="1"/><rect x="6" y="6" width="12" height="9"/></svg><span>Frame</span></button>
+        <button type="button" data-show="ai" aria-pressed="false"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2zM19 16l.8 2.200L22 19l-2.200.8L19 22l-.8-2.200L16 19l2.200-.8z"/></svg><span>AI</span></button>
+      </nav>
 
       <div id="action-bar" class="action-bar">
         <progress id="progress" value="0" max="1" aria-label="Batch progress" hidden></progress>
@@ -245,14 +303,38 @@
         <div id="results" class="results" hidden>
           <button id="save-result" type="button" class="button primary">Save photo</button>
           <button id="download-result" type="button" class="link" hidden>Download instead</button>
+          <button id="upload-result" type="button" class="link" hidden>Send to Safe Place</button>
           <button id="discard-result" type="button" class="link" hidden>Discard</button>
           <button id="retry-upload" type="button" class="link" hidden>Try Safe Place again</button>
         </div>
         <button id="show-failed" type="button" class="link error" hidden></button>
+        <!-- Phones only: this bar covers the tools while a run or its result is shown. -->
+        <button id="edit-more" type="button" class="link">Edit more</button>
         <button id="undo-clear" type="button" class="link" hidden>Undo clear</button>
       </div>
     </aside>
   </main>
+
+  <!-- Phones only: the parts of the panel that are not needed all the time. app.js moves them in here. -->
+  <dialog id="photos-dialog" class="sheet" aria-label="Photos">
+    <form method="dialog" class="sheet-head">
+      <button type="button" class="button add-more">Add photos</button>
+      <button class="button primary">Close</button>
+    </form>
+  </dialog>
+  <dialog id="more-dialog" class="sheet" aria-label="More">
+    <form method="dialog" class="sheet-head">
+      <button type="button" class="button add-more">Add photos</button>
+      <button id="add-folder-more" type="button" class="button">Add folder</button>
+      <button class="button primary">Close</button>
+    </form>
+  </dialog>
+  <dialog id="text-dialog" class="sheet" aria-label="Text on the frame">
+    <form method="dialog" class="sheet-head">
+      <h2>Text on the frame</h2>
+      <button class="button primary">Done</button>
+    </form>
+  </dialog>
 
   <dialog id="style-dialog" class="style-dialog" aria-labelledby="style-title">
     <form id="style-form" method="dialog">
