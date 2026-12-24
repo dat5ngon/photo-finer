@@ -1185,7 +1185,7 @@ async function processAll({ resume = false } = {}) {
       try {
         if (state.cancelRequested) throw Object.assign(new Error('cancelled'), { name: 'CancelError' });
         let result;
-        if (frame) item.exif ??= await readExif(item.file);
+        item.exif ??= await readExif(item.file);
         const output = { ...options, frame: frameFor(frame, titles.get(item), item.exif) };
         if (useAi) {
           const adjusted = await runner.run(
@@ -1212,7 +1212,7 @@ async function processAll({ resume = false } = {}) {
           if (result.resized) notes.add("some photos were downscaled to fit this device's limits");
         }
         setItemStatus(item, 'saving');
-        const { name, kept: waits } = await target.save(outputName(item.file.name, result.blob.type), result.blob, result.crc);
+        const { name, kept: waits } = await target.save(outputName(item.file.name, result.blob.type, item.exif.camera), result.blob, result.crc);
         item.savedKey = savedKeys.get(item);
         item.savedName = name;
         setItemStatus(item, waits ? 'ready' : 'saved', name);

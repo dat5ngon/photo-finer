@@ -20,3 +20,10 @@ test('saved names keep letters of any language and drop unsafe characters', () =
   assert.equal(outputName('a/b\\c:d*?.png', 'image/jpeg'), 'a_b_c_d_-enhanced.jpg');
   assert.equal(outputName(`${'x'.repeat(300)}.jpg`, 'image/jpeg').length, 60 + '-enhanced.jpg'.length);
 });
+
+test('the camera model goes first when it is known', () => {
+  assert.equal(outputName('IMG_0001.JPG', 'image/jpeg', 'iPhone SE (3rd generation)'), 'iPhone-SE-3rd-generation_IMG_0001-enhanced.jpg');
+  assert.equal(outputName('IMG_0001.JPG', 'image/jpeg', 'SONY ILCE-7M4'), 'SONY-ILCE-7M4_IMG_0001-enhanced.jpg');
+  assert.equal(outputName('IMG_0001.JPG', 'image/jpeg', ' ../ '), 'IMG_0001-enhanced.jpg');
+  assert.equal(outputName('IMG_0001.JPG', 'image/jpeg', undefined), 'IMG_0001-enhanced.jpg');
+});

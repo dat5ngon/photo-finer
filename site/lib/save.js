@@ -14,10 +14,14 @@ export function extensionFor(type) {
   return EXTENSIONS[type] ?? 'img';
 }
 
-/** "My photo.HEIC" -> "My_photo-enhanced.jpg"; keeps letters of any language, and is safe for every file system. */
-export function outputName(originalName, type) {
+/**
+ * "My photo.HEIC" -> "My_photo-enhanced.jpg"; keeps letters of any language, and is safe for every file system.
+ * The camera model goes first, as cameras number their photos alike: "iPhone-SE_IMG_0001-enhanced.jpg".
+ */
+export function outputName(originalName, type, camera = '') {
   const base = [...originalName.normalize('NFC').replace(/\.[^.]+$/, '').replace(/[^\p{L}\p{M}\p{N}_.-]+/gu, '_')].slice(0, 60).join('') || 'photo';
-  return `${base}-enhanced.${extensionFor(type)}`;
+  const model = [...camera.normalize('NFC').replace(/[^\p{L}\p{M}\p{N}]+/gu, '-')].slice(0, 40).join('').replace(/^-+|-+$/g, '');
+  return `${model && `${model}_`}${base}-enhanced.${extensionFor(type)}`;
 }
 
 function withSuffix(name, n) {
