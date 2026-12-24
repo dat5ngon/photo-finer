@@ -20,8 +20,8 @@
   <header>
     <h1>Photo Finer</h1>
     <p class="tagline">Your private photo lab</p>
-    <button id="close-photos" type="button" class="round phone-edit" aria-label="Close the photos" title="Close the photos"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-    <button id="photo-count" type="button" class="photo-count phone-edit" aria-haspopup="dialog"></button>
+    <button id="close-photos" type="button" class="round phone-edit" aria-label="Close the editor" title="Close the editor"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <button id="photo-count" type="button" class="photo-count phone-edit"></button>
     <!-- Wide screens only: undo, compare and zoom, see arrange in app.js. -->
     <div id="view-tools" class="view-tools"></div>
     <button id="add-photos" type="button" class="button primary">Add photos</button>
@@ -51,7 +51,7 @@
         </div>
         <button id="compare" type="button" class="round compare" aria-label="Hold to compare" title="Hold to see the photo without changes" disabled><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button>
         <span id="info-name" class="info-name"></span>
-        <button id="zoom" type="button" class="button zoom" aria-pressed="false"><span class="long"></span><span class="short"></span></button>
+        <button id="zoom" type="button" class="round zoom" aria-pressed="false"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.3 15.3L20.5 20.5M7.8 10.5h5.4"/><path class="plus" d="M10.5 7.8v5.4"/></svg></button>
       </div>
     </div>
 
@@ -82,17 +82,17 @@
         <button id="show-failed" type="button" class="link error" hidden></button>
         <!-- Phones only: this bar covers the tools while a run or its result is shown. -->
         <button id="edit-more" type="button" class="link">Edit more</button>
+        <button id="back-to-editor" type="button" class="button primary">Back to editor</button>
         <button id="undo-clear" type="button" class="link" hidden>Undo clear</button>
       </div>
 
-      <!-- One row on phones; openPhotos in app.js shows it as a grid in a dialog. Sections marked with data-dialog are always in one there. -->
+      <!-- On phones it fills the main page, see goHome in app.js. Sections marked with data-dialog are in a dialog there. -->
       <section id="photo-list" class="queue" aria-label="Photo list">
         <div class="row queue-head">
           <h2>Photos <span id="count" class="count">0</span></h2>
           <button id="clear" type="button" class="button small" disabled>Clear</button>
         </div>
         <p id="scope-note" class="hint" hidden></p>
-        <button type="button" class="strip-add add-more" aria-label="Add more photos" title="Add more photos"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
         <ul id="queue" class="queue-list"></ul>
       </section>
 
@@ -321,12 +321,6 @@
   </main>
 
   <!-- Phones only: the parts of the panel that are not needed all the time. app.js moves them in here. -->
-  <dialog id="photos-dialog" class="sheet" aria-label="Photos">
-    <form method="dialog" class="sheet-head">
-      <button type="button" class="button add-more">Add photos</button>
-      <button class="button primary">Close</button>
-    </form>
-  </dialog>
   <dialog id="more-dialog" class="sheet" aria-label="More">
     <form method="dialog" class="sheet-head">
       <button type="button" class="button add-more">Add photos</button>

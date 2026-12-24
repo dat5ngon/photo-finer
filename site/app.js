@@ -160,6 +160,7 @@ const els = {
   retryUpload: $('retry-upload'),
   showFailed: $('show-failed'),
   undoClear: $('undo-clear'),
+  backToEditor: $('back-to-editor'),
   scopeNote: $('scope-note'),
   auto: $('auto'),
   styleList: $('style-list'),
@@ -191,7 +192,6 @@ const els = {
   more: $('more'),
   done: $('done'),
   moreDialog: $('more-dialog'),
-  photosDialog: $('photos-dialog'),
   photoList: $('photo-list'),
   textDialog: $('text-dialog'),
   editText: $('edit-text'),
@@ -238,6 +238,8 @@ const state = {
   dialsOff: {},
   /** Phones: the user went back to editing while a result waits. */
   sheetClosed: false,
+  /** Phones: the main page is shown instead of the editor. */
+  home: false,
   scopeTold: false,
   tileRenderer: null,
   previewToken: 0,
@@ -976,10 +978,11 @@ function updateProcessButton() {
 /** Phones: the bottom bar covers the tools during a run, and until its result is dealt with. */
 function updateSheet() {
   const waiting = Boolean(state.results) || !els.showFailed.hidden;
-  const finishing = state.items.length > 0 && (state.running || (waiting && !state.sheetClosed));
+  const editing = document.body.classList.contains('has-photos');
+  const finishing = editing && (state.running || (waiting && !state.sheetClosed));
   document.body.classList.toggle('finishing', finishing);
   // Phones: when all is saved, only the Share button shows, above the tools, until it is used or the photos change.
-  document.body.classList.toggle('sharing', !finishing && !state.sheetClosed && Boolean(state.share) && state.items.some((item) => item.status === 'saved'));
+  document.body.classList.toggle('sharing', editing && !finishing && !state.sheetClosed && Boolean(state.share) && state.items.some((item) => item.status === 'saved'));
 }
 
 function closeSheet() {
@@ -1017,15 +1020,18 @@ function arrange() {
     else homes.get(part).after(part);
   }
   if (phone) {
+    els.stage.after(els.photoList);
     els.closePhotos.after(els.history);
     els.infoName.before(els.compare);
     els.infoName.after(els.zoom);
   } else {
+    els.actionBar.after(els.photoList);
     els.viewTools.append(els.history, els.compare, els.zoom);
     if (els.panel.dataset.tab === 'filters') showSection('adjust'); // one tab there
   }
-  if (!phone) for (const dialog of [els.moreDialog, els.photosDialog, els.textDialog]) dialog.close();
+  if (!phone) for (const dialog of [els.moreDialog, els.textDialog]) dialog.close();
   if (phone && els.panel.dataset.tab === 'export') showSection('adjust');
+  updateScreen();
   drawTiles();
 }
 
@@ -1077,24 +1083,37 @@ function updateQueueUi() {
   els.done.disabled = busy || n === 0;
   els.uploadResult.disabled = busy;
   els.infoBar.hidden = n === 0;
-  document.body.classList.toggle('has-photos', n > 0);
   updateScopeNote();
   updateFrameTexts();
   updateAiUi();
   updateHistory();
   updateNavigation();
+  updateScreen();
+}
+
+/** Phones: the main page, which lists the photos to remove, add or open. The editor keeps its place. */
+function goHome() {
+  if (state.running || state.trying) return;
+  if (state.zoom) zoomOut();
+  if (state.cropping) showSection('adjust');
+  setStatus('');
+  state.home = true;
+  updateScreen();
+  state.selected?.button.parentElement.scrollIntoView({ block: 'nearest' });
+}
+
+function openEditor() {
+  setStatus('');
+  state.home = false;
+  updateScreen();
+}
+
+function updateScreen() {
+  const any = state.items.length > 0;
+  const home = any && state.home && phoneLayout.matches;
+  document.body.classList.toggle('home', home);
+  document.body.classList.toggle('has-photos', any && !home);
   updateSheet();
-}
-
-/** Phones: all photos as a grid, with their names and why any failed. */
-function openPhotos() {
-  els.photosDialog.append(els.photoList);
-  els.photosDialog.showModal();
-}
-
-/** Phones: scrolls the row of photos to the selected one. */
-function showInStrip() {
-  if (phoneLayout.matches) state.selected?.button.parentElement.scrollIntoView({ block: 'nearest', inline: 'center' });
 }
 
 function updateScopeNote() {
@@ -1165,6 +1184,8 @@ function addFiles(fileList) {
   els.showFailed.hidden = true;
   updateQueueUi();
   if (wasEmpty && added) {
+    state.home = false;
+    updateScreen();
     showSection('adjust');
     state.history.reset(takeSnapshot());
   }
@@ -1225,7 +1246,6 @@ function clearItems() {
   els.showFailed.hidden = true;
   updateQueueUi();
   showSection('adjust');
-  els.photosDialog.close();
   setStatus(`Cleared ${plural(state.cleared.items.length, 'photo')}.`);
   els.undoClear.hidden = false;
   els.undoClear.focus();
@@ -1254,7 +1274,6 @@ function selectItem(item, { quiet = false } = {}) {
   item.button.setAttribute('aria-current', 'true');
   updateFrameTexts();
   updateNavigation();
-  showInStrip();
   showPreview(item, quiet);
 }
 
@@ -1342,7 +1361,7 @@ function endZoom() {
   els.preview.style.width = '';
   els.preview.removeAttribute('tabindex');
   els.stage.classList.remove('zoomed', 'panning');
-  labelZoom('Zoom to 100%', '100%');
+  labelZoom('Zoom to 100%');
   els.zoom.setAttribute('aria-pressed', 'false');
 }
 
@@ -1389,7 +1408,7 @@ async function zoomIn(point) {
     }
     els.preview.tabIndex = 0;
     els.stage.classList.add('zoomed');
-    labelZoom('Fit to screen', 'Fit');
+    labelZoom('Fit to screen');
     els.zoom.setAttribute('aria-pressed', 'true');
   } catch (e) {
     setStatus(`Cannot zoom ${file.name}: ${errorText(e)}`, true);
@@ -1401,10 +1420,9 @@ function panBy(dx, dy) {
   showArea(x + w / 2 + dx, y + h / 2 + dy);
 }
 
-function labelZoom(long, short) {
-  els.zoom.setAttribute('aria-label', long);
-  els.zoom.querySelector('.long').textContent = long;
-  els.zoom.querySelector('.short').textContent = short;
+function labelZoom(text) {
+  els.zoom.setAttribute('aria-label', text);
+  els.zoom.title = text;
 }
 
 /** Where on the whole photo a pointer event landed, 0..1. */
@@ -2499,12 +2517,8 @@ els.original.addEventListener('click', () => {
   state.lastStyle = '';
   showParams(DEFAULT_PARAMS);
 });
-els.closePhotos.addEventListener('click', clearItems);
-els.photoCount.addEventListener('click', openPhotos);
-els.photosDialog.addEventListener('close', () => {
-  els.actionBar.after(els.photoList);
-  showInStrip();
-});
+for (const button of [els.closePhotos, els.photoCount]) button.addEventListener('click', goHome);
+els.backToEditor.addEventListener('click', openEditor);
 els.more.addEventListener('click', () => els.moreDialog.showModal());
 els.editText.addEventListener('click', () => els.textDialog.showModal());
 els.done.addEventListener('click', tapDone);
@@ -2516,7 +2530,7 @@ els.status.addEventListener('click', () => {
   if (phoneLayout.matches && document.body.classList.contains('has-photos') && !document.body.classList.contains('finishing')) setStatus('');
 });
 els.queue.addEventListener('click', (event) => {
-  if (event.target.closest('.item')) els.photosDialog.close();
+  if (state.home && event.target.closest('.item')) openEditor();
 });
 for (const button of document.querySelectorAll('.add-more')) {
   button.addEventListener('click', () => {
@@ -2550,7 +2564,7 @@ els.viewSaved.addEventListener('click', viewSaved);
 els.downloadResult.addEventListener('click', downloadResult);
 els.discardResult.addEventListener('click', discardResult);
 els.showFailed.addEventListener('click', () => {
-  if (phoneLayout.matches) openPhotos();
+  if (phoneLayout.matches) goHome();
   const item = state.items.find((i) => i.status === 'failed');
   item?.button.parentElement.scrollIntoView({ block: 'center' });
   item?.button.focus();
