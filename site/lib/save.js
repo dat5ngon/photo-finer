@@ -1,8 +1,9 @@
-import { savesOnTap } from './device.js';
+import { isMobile, savesOnTap } from './device.js';
 import { keysFrom, paddedKey, withStore } from './store.js';
 import { ZipBuilder } from './zip.js';
 
-export const canPickFolder = typeof globalThis.showDirectoryPicker === 'function';
+/** Not on phones: Chrome on Android has the picker too, but there a plain download is simpler than choosing a folder. */
+export const canPickFolder = !isMobile && typeof globalThis.showDirectoryPicker === 'function';
 
 const EXTENSIONS = { 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/png': 'png' };
 const FOLDER_KEY = 'outputDir';

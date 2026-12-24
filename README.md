@@ -5,7 +5,7 @@ Browser-only photo enhancer. Photos never leave the device. Plan: `ideas/Client-
 ## Status
 
 - Phase 1 (core editor): WebGL2 adjustments (exposure, contrast, saturation, sharpen, denoise), live preview, before/after compare.
-- Phase 2 (batch and save): add many photos or a whole folder, apply the same settings to all, process them in parallel Web Workers, and save each result to a chosen folder as it finishes (Chrome, Edge, Opera desktop) or download everything as one ZIP (other browsers).
+- Phase 2 (batch and save): add many photos or a whole folder, apply the same settings to all, process them in parallel Web Workers, and save each result to a chosen folder as it finishes (Chrome, Edge, Opera desktop) or download everything as one ZIP (other browsers, and all phones).
 - Phase 3 (AI Enhance v1): 2x or 4x upscaling with the Real-ESRGAN compact model through ONNX Runtime Web, on WebGPU when available and WASM otherwise; model version picker with rollback; Service Worker for offline use and model caching.
 - AI modes (model v2): Smart Finer and Smart Denoise (Light or Strong) at the same size, Upscale 2x or 4x, an AI strength slider, and a quick try-out on a spot of the photo with a time estimate.
 - Editing UI: one-screen layout with the photo and Process always visible (tabs on phones), thumbnails, 100% zoom that matches the saved file pixel for pixel, Saved or Changed status, and Undo after Clear.
