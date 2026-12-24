@@ -22,6 +22,8 @@
     <p class="tagline">Runs in your browser. Photos stay on your device unless you save them to Safe Place.</p>
     <button id="close-photos" type="button" class="round phone-edit" aria-label="Close the photos" title="Close the photos"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     <button id="photo-count" type="button" class="photo-count phone-edit" aria-haspopup="dialog"></button>
+    <!-- Wide screens only: undo, compare and zoom, see arrange in app.js. -->
+    <div id="view-tools" class="view-tools"></div>
     <button id="add-photos" type="button" class="button primary">Add photos</button>
     <button id="add-folder" type="button" class="button">Add folder</button>
     <button id="more" type="button" class="round phone-only" aria-label="More: photos, saving and Safe Place" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle class="solid" cx="5" cy="12" r="1.8"/><circle class="solid" cx="12" cy="12" r="1.8"/><circle class="solid" cx="19" cy="12" r="1.8"/></svg></button>
@@ -42,7 +44,7 @@
         <button id="next" type="button" class="round nav" aria-label="Next photo" hidden><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
       </section>
       <div id="info-bar" class="info-bar" hidden>
-        <!-- In the header on phones. -->
+        <!-- arrange in app.js moves these to the header: all of them on wide screens, only this group on phones. -->
         <div id="history" class="history" role="group" aria-label="Undo and redo">
           <button id="undo" type="button" class="round" aria-label="Undo" title="Undo" disabled><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M9 5L4 10l5 5M4 10h10a5 5 0 0 1 0 10h-2"/></svg></button>
           <button id="redo" type="button" class="round" aria-label="Redo" title="Redo" disabled><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M15 5l5 5-5 5M20 10H10a5 5 0 0 0 0 10h2"/></svg></button>
@@ -54,7 +56,33 @@
     </div>
 
     <aside id="panel" class="panel" data-tab="adjust" aria-label="Photos and adjustments">
-      <div class="panel-scroll">
+      <!-- At the bottom on phones. -->
+      <div id="action-bar" class="action-bar">
+        <progress id="progress" value="0" max="1" aria-label="Batch progress" hidden></progress>
+        <div class="row">
+          <button id="process" type="button" class="button primary" disabled>Process photos</button>
+          <button id="cancel" type="button" class="button" hidden>Cancel</button>
+        </div>
+        <p id="status" class="status" role="status" aria-live="polite"></p>
+        <!-- iPhone and iPad only: see lib/resume.js. -->
+        <div id="resume" class="results" hidden>
+          <button id="resume-run" type="button" class="button primary">Continue</button>
+          <button id="discard-run" type="button" class="link">Discard this run</button>
+        </div>
+        <!-- Safari (see savesOnTap in lib/device.js), and photos that could not be uploaded to Safe Place. -->
+        <div id="results" class="results" hidden>
+          <button id="save-result" type="button" class="button primary">Save photo</button>
+          <button id="download-result" type="button" class="link" hidden>Download instead</button>
+          <button id="upload-result" type="button" class="link" hidden>Send to Safe Place</button>
+          <button id="discard-result" type="button" class="link" hidden>Discard</button>
+          <button id="retry-upload" type="button" class="link" hidden>Try Safe Place again</button>
+        </div>
+        <button id="show-failed" type="button" class="link error" hidden></button>
+        <!-- Phones only: this bar covers the tools while a run or its result is shown. -->
+        <button id="edit-more" type="button" class="link">Edit more</button>
+        <button id="undo-clear" type="button" class="link" hidden>Undo clear</button>
+      </div>
+
       <!-- In a dialog on phones, as are the sections marked with data-dialog. -->
       <section class="queue" data-dialog="photos-dialog" aria-label="Photo list">
         <div class="row queue-head">
@@ -65,6 +93,16 @@
         <ul id="queue" class="queue-list"></ul>
       </section>
 
+      <nav id="tabs" class="tabs" aria-label="Tools">
+        <button type="button" data-show="adjust" aria-pressed="true"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="5"/><path d="M12 12l-3 3M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.300 1.300M17.700 17.700L19 19M5 19l1.300-1.300M17.700 6.300L19 5"/></svg><span>Adjust</span></button>
+        <button type="button" data-show="filters" aria-pressed="false"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="8.500" r="5"/><circle cx="8" cy="15" r="5"/><circle cx="16" cy="15" r="5"/></svg><span>Filters</span></button>
+        <button type="button" data-show="crop" aria-pressed="false"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M7 2v15h15M2 7h15v15"/></svg><span>Crop</span></button>
+        <button type="button" data-show="frame" aria-pressed="false"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="1"/><rect x="6" y="6" width="12" height="9"/></svg><span>Frame</span></button>
+        <button type="button" data-show="ai" aria-pressed="false"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2zM19 16l.8 2.200L22 19l-2.200.8L19 22l-.8-2.200L16 19l2.200-.8z"/></svg><span>AI</span></button>
+        <button type="button" class="wide-only" data-show="export" aria-pressed="false"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 3v11M7.500 10l4.500 4.500L16.500 10M4 16v4h16v-4"/></svg><span>Export</span></button>
+      </nav>
+
+      <div class="panel-scroll">
       <form id="controls" class="controls" autocomplete="off">
         <section class="controls" data-section="filters" aria-label="Filters">
           <div class="styles" role="group" aria-label="Quick apply">
@@ -110,7 +148,6 @@
         </section>
 
         <section class="controls" data-section="crop" aria-label="Crop and turn">
-          <button id="crop-toggle" type="button" class="button wide-only" aria-pressed="false">Crop and turn</button>
           <div id="crop-tools" class="controls" hidden>
             <div class="crop-row">
               <button id="turn-left" type="button" class="round" aria-label="Turn left" title="Turn left"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="4" y="10" width="11" height="11" rx="1"/><path d="M12 3L9.500 5.500 12 8M9.500 5.500H15a4 4 0 0 1 4 4V12"/></svg></button>
@@ -187,7 +224,7 @@
           </details>
         </section>
 
-        <div class="row" data-dialog="more-dialog">
+        <div class="row" data-section="adjust" data-dialog="more-dialog">
           <button id="reset" type="button" class="button" disabled>Reset all</button>
         </div>
 
@@ -239,7 +276,7 @@
           </div>
         </fieldset>
 
-        <fieldset class="export" data-dialog="more-dialog">
+        <fieldset class="export" data-section="export" data-dialog="more-dialog">
           <legend>Export</legend>
           <div class="row">
             <label for="format">Format</label>
@@ -267,7 +304,7 @@
           <label id="overwrite-row" class="check"><input id="overwrite" type="checkbox" checked> Replace photos with the same name</label>
         </fieldset>
 
-        <fieldset class="export" data-dialog="more-dialog">
+        <fieldset class="export" data-section="export" data-dialog="more-dialog">
           <legend>Safe Place</legend>
           <div class="row">
             <button id="open-gallery" type="button" class="button">Gallery</button>
@@ -276,41 +313,6 @@
           <p class="hint">Your own Google Drive, through <a href="../safe-place/" target="_blank" rel="noopener">Safe Place</a>. Sync shares your styles and author name between your devices.</p>
         </fieldset>
       </form>
-      </div>
-
-      <!-- Phones only. -->
-      <nav id="tabs" class="tabs" aria-label="Tools">
-        <button type="button" data-show="adjust" aria-pressed="true"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="5"/><path d="M12 12l-3 3M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.300 1.300M17.700 17.700L19 19M5 19l1.300-1.300M17.700 6.300L19 5"/></svg><span>Adjust</span></button>
-        <button type="button" data-show="filters" aria-pressed="false"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="8.500" r="5"/><circle cx="8" cy="15" r="5"/><circle cx="16" cy="15" r="5"/></svg><span>Filters</span></button>
-        <button type="button" data-show="crop" aria-pressed="false"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M7 2v15h15M2 7h15v15"/></svg><span>Crop</span></button>
-        <button type="button" data-show="frame" aria-pressed="false"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="1"/><rect x="6" y="6" width="12" height="9"/></svg><span>Frame</span></button>
-        <button type="button" data-show="ai" aria-pressed="false"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2zM19 16l.8 2.200L22 19l-2.200.8L19 22l-.8-2.200L16 19l2.200-.8z"/></svg><span>AI</span></button>
-      </nav>
-
-      <div id="action-bar" class="action-bar">
-        <progress id="progress" value="0" max="1" aria-label="Batch progress" hidden></progress>
-        <div class="row">
-          <button id="process" type="button" class="button primary" disabled>Process photos</button>
-          <button id="cancel" type="button" class="button" hidden>Cancel</button>
-        </div>
-        <p id="status" class="status" role="status" aria-live="polite"></p>
-        <!-- iPhone and iPad only: see lib/resume.js. -->
-        <div id="resume" class="results" hidden>
-          <button id="resume-run" type="button" class="button primary">Continue</button>
-          <button id="discard-run" type="button" class="link">Discard this run</button>
-        </div>
-        <!-- Safari (see savesOnTap in lib/device.js), and photos that could not be uploaded to Safe Place. -->
-        <div id="results" class="results" hidden>
-          <button id="save-result" type="button" class="button primary">Save photo</button>
-          <button id="download-result" type="button" class="link" hidden>Download instead</button>
-          <button id="upload-result" type="button" class="link" hidden>Send to Safe Place</button>
-          <button id="discard-result" type="button" class="link" hidden>Discard</button>
-          <button id="retry-upload" type="button" class="link" hidden>Try Safe Place again</button>
-        </div>
-        <button id="show-failed" type="button" class="link error" hidden></button>
-        <!-- Phones only: this bar covers the tools while a run or its result is shown. -->
-        <button id="edit-more" type="button" class="link">Edit more</button>
-        <button id="undo-clear" type="button" class="link" hidden>Undo clear</button>
       </div>
     </aside>
   </main>

@@ -194,7 +194,7 @@ const els = {
   original: $('original'),
   dials: $('dials'),
   cropArea: $('crop-area'),
-  cropToggle: $('crop-toggle'),
+  viewTools: $('view-tools'),
   cropTools: $('crop-tools'),
   cropReset: $('crop-reset'),
   shapes: $('shapes'),
@@ -391,6 +391,7 @@ function updateInfoName() {
     filters: () => (state.auto ? 'Auto' : activeStyle()?.name ?? (sameParams(DEFAULT_PARAMS, state.params) ? 'Original' : 'Your own settings')),
     crop: () => `Straighten ${degrees(Number(els.straighten.value))}`,
     frame: () => els.frame.selectedOptions[0].textContent,
+    export: () => '',
     ai: () => (aiChoice() === 'off' ? 'AI off' : `${els.aiChoices.find((radio) => radio.checked).nextElementSibling.textContent}, strength ${els.aiStrength.value}%`),
   };
   els.infoName.textContent = names[els.panel.dataset.tab]();
@@ -728,9 +729,6 @@ function updateCropTools() {
   const edit = selectedEdit();
   const { size } = state.selected ?? {};
   els.cropTools.hidden = !state.cropping;
-  els.cropToggle.setAttribute('aria-pressed', String(state.cropping));
-  els.cropToggle.textContent = state.cropping ? 'Finish cropping' : 'Crop and turn';
-  els.cropToggle.disabled = !size;
   els.cropArea.hidden = !state.cropping || !size;
   els.stage.classList.toggle('cropping', state.cropping);
   els.compare.hidden = els.zoom.hidden = state.cropping;
@@ -981,11 +979,16 @@ function arrange() {
     if (phone) $(part.dataset.dialog).append(part);
     else homes.get(part).after(part);
   }
-  if (phone) els.closePhotos.after(els.history);
-  else els.infoBar.prepend(els.history);
+  if (phone) {
+    els.closePhotos.after(els.history);
+    els.infoName.before(els.compare);
+    els.infoName.after(els.zoom);
+  } else {
+    els.viewTools.append(els.history, els.compare, els.zoom);
+    if (els.panel.dataset.tab === 'filters') showSection('adjust'); // one tab there
+  }
   if (!phone) for (const dialog of [els.moreDialog, els.photosDialog, els.textDialog]) dialog.close();
-  if (state.cropping && phone !== (els.panel.dataset.tab === 'crop')) stopCrop();
-  else if (phone && els.panel.dataset.tab === 'crop') startCrop();
+  if (phone && els.panel.dataset.tab === 'export') showSection('adjust');
   drawTiles();
 }
 
@@ -1013,10 +1016,8 @@ function showSection(name) {
   hideMessage();
   els.panel.dataset.tab = name;
   for (const tab of els.tabs.children) tab.setAttribute('aria-pressed', String(tab.dataset.show === name));
-  if (phoneLayout.matches) {
-    if (name === 'crop') startCrop();
-    else stopCrop();
-  }
+  if (name === 'crop') startCrop();
+  else stopCrop();
   updateInfoName();
   drawTiles();
 }
@@ -1732,7 +1733,7 @@ async function processAll({ resume = false } = {}) {
   setResults(null);
   setJob(null);
   if (isMobile) zoomOut(); // frees the full-size photo
-  if (phoneLayout.matches && state.cropping) showSection('adjust');
+  if (state.cropping) showSection('adjust');
   state.sheetClosed = false;
 
   setRunning(true);
@@ -2344,7 +2345,6 @@ window.addEventListener('keydown', (event) => {
 els.undo.addEventListener('click', () => travel('undo'));
 els.redo.addEventListener('click', () => travel('redo'));
 
-els.cropToggle.addEventListener('click', () => (state.cropping ? stopCrop() : startCrop()));
 $('turn-left').addEventListener('click', () => changeEdit(turnEdit(selectedEdit(), -1)));
 $('turn-right').addEventListener('click', () => changeEdit(turnEdit(selectedEdit(), 1)));
 els.shapes.addEventListener('click', (event) => {
