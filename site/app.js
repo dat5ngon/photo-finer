@@ -660,7 +660,7 @@ function clearItems() {
   state.selected = null;
   state.previewToken++;
   endZoom();
-  els.zoom.hidden = true;
+  els.zoom.hidden = els.compare.hidden = true;
   state.previewBitmap?.close();
   state.previewBitmap = null;
   els.queue.replaceChildren();
@@ -713,7 +713,7 @@ async function showPreview(item, quiet) {
     if (token !== state.previewToken) return;
     endZoom();
     els.preview.hidden = true;
-    els.zoom.hidden = true;
+    els.zoom.hidden = els.compare.hidden = true;
     setStatus(`Cannot preview ${file.name}: ${decodeError(file, e).message}`, true);
     return;
   }
@@ -743,7 +743,7 @@ async function showPreview(item, quiet) {
     item.auto ??= autoParams(full, () => document.createElement('canvas'));
     showAuto();
     els.preview.setAttribute('aria-label', `Preview of ${file.name}`);
-    els.zoom.hidden = false;
+    els.zoom.hidden = els.compare.hidden = false;
     els.preview.hidden = false;
     els.dropHint.hidden = true;
     els.compare.disabled = false;
@@ -768,7 +768,7 @@ function endZoom() {
   els.preview.style.width = '';
   els.preview.removeAttribute('tabindex');
   els.stage.classList.remove('zoomed', 'panning');
-  els.zoom.textContent = 'Zoom to 100%';
+  labelZoom('Zoom to 100%', '100%');
   els.zoom.setAttribute('aria-pressed', 'false');
 }
 
@@ -814,7 +814,7 @@ async function zoomIn(point) {
     }
     els.preview.tabIndex = 0;
     els.stage.classList.add('zoomed');
-    els.zoom.textContent = 'Fit to screen';
+    labelZoom('Fit to screen', 'Fit');
     els.zoom.setAttribute('aria-pressed', 'true');
   } catch (e) {
     setStatus(`Cannot zoom ${file.name}: ${errorText(e)}`, true);
@@ -824,6 +824,12 @@ async function zoomIn(point) {
 function panBy(dx, dy) {
   const { x, y, w, h } = state.zoom.area;
   showArea(x + w / 2 + dx, y + h / 2 + dy);
+}
+
+function labelZoom(long, short) {
+  els.zoom.setAttribute('aria-label', long);
+  els.zoom.querySelector('.long').textContent = long;
+  els.zoom.querySelector('.short').textContent = short;
 }
 
 /** Where on the whole photo a pointer event landed, 0..1. */
@@ -1192,11 +1198,11 @@ async function processAll({ resume = false } = {}) {
   try {
     state.runner ??= createRunner();
     const runner = await state.runner;
-    let where = runner.kind === 'workers' ? plural(runner.size, 'worker') : 'the main thread';
+    let how = '';
     let aiInfo = null;
     if (useAi) {
       aiInfo = await loadAi(ai);
-      where += ` and ${ai.label} on ${backendLabel(aiInfo)}`;
+      how = ` with ${ai.label} on ${backendLabel(aiInfo)}`;
     }
     let before = 0;
     if (resume) {
@@ -1217,7 +1223,7 @@ async function processAll({ resume = false } = {}) {
     }
     if (inSections) startRecord(backendLabel(aiInfo), aiInfo);
     const startedAt = performance.now();
-    setStatus(`Processing ${plural(items.length, 'photo')} with ${where}...`);
+    setStatus(`Processing ${plural(items.length, 'photo')}${how}...`);
 
     // With AI on, few photos are in flight so decoded images do not pile up in memory.
     await forEachLimited(items, useAi ? (isMobile ? 1 : 2) : items.length, async (item) => {
@@ -1282,16 +1288,18 @@ async function processAll({ resume = false } = {}) {
     await target.finish();
     const seconds = ((performance.now() - startedAt) / 1000).toFixed(1);
     if (savesOnTap) state.ai.release();
-    const parts = target.savesOnTap
-      ? [`Finished ${saved} of ${items.length} in ${seconds} s${before ? `, plus ${before} from before` : ''}${target.files.length ? '. Ready to save' : ''}`]
-      : [`${target.report(`${saved} of ${items.length}`)} in ${seconds} s`];
+    const allFailed = failed === items.length;
+    const parts = [];
+    if (allFailed) parts.push(items.length === 1 ? 'This photo could not be processed' : 'None of the photos could be processed');
+    else if (target.savesOnTap) parts.push(`Finished ${saved} of ${items.length} in ${seconds} s${before ? `, plus ${before} from before` : ''}${target.files.length ? '. Ready to save' : ''}`);
+    else parts.push(`${target.report(`${saved} of ${items.length}`)} in ${seconds} s`);
     const failedUploads = target instanceof SafePlaceTarget ? target.waiting : 0;
     setResults([...kept, ...(target.files ?? [])], false, failedUploads ? [...keptUploads, target] : keptUploads);
     if (failedUploads) parts.push(`${failedUploads} could not be uploaded (${target.problem || 'cut off'}) and ${failedUploads === 1 ? 'is' : 'are'} kept here`);
     if (inSections) await dropJob();
     if (cancelled) parts.push(`${cancelled} cancelled`);
     parts.push(...notes);
-    setStatus(`${parts.join('; ')}.`, failedUploads > 0);
+    setStatus(`${parts.join('; ')}.`, allFailed || failedUploads > 0);
     // On phones only the message stays, as after sharing: the photos are known to be saved.
     if (target instanceof SafePlaceTarget && saved && !state.results) els.actionBar.classList.add('saved');
     els.showFailed.hidden = failed === 0;
@@ -1408,7 +1416,7 @@ function updateAiUi() {
   if (lightOption.disabled) els.aiLevel.value = 'strong';
 
   const ai = aiSettings();
-  els.aiAbout.textContent += ' The preview shows the sliders only; click a spot in it to try AI there.';
+  els.aiAbout.textContent += ` The preview shows the sliders only; ${isMobile ? 'tap' : 'click'} a spot in it to try AI there.`;
   const notes = [];
   if (isMobile) {
     els.aiAbout.textContent += ` On this phone, photos above ${megapixels(aiInputLimit(ai))} MP are reduced first so results stay under ${megapixels(MAX_OUTPUT_PIXELS)} MP.`;
@@ -1744,6 +1752,7 @@ for (const input of [els.fileInput, els.folderInput]) {
   });
 }
 // Files are accepted anywhere: a near miss would make the browser open the photo and lose the list.
+els.dropHint.addEventListener('click', () => els.addPhotos.click());
 window.addEventListener('dragover', (event) => {
   if (!event.dataTransfer?.types.includes('Files')) return;
   event.preventDefault();
@@ -1789,6 +1798,7 @@ if (!document.createElement('canvas').toDataURL('image/webp').startsWith('data:i
 if (isMobile) {
   els.aiScale.value = '2';
   $('reset-hint').textContent = "Double-tap a slider's name to reset it.";
+  $('drop-text').textContent = 'Tap here to add photos.';
 }
 updateOutputs();
 $('text-author').value = readPref(AUTHOR_KEY) ?? '';

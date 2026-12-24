@@ -21,14 +21,13 @@ export function poolSize() {
 
 /**
  * Worker pool when workers can run WebGL2 on OffscreenCanvas, else one job at a time on the main thread.
- * Both expose run(job, onStart), cancel(), size and kind.
+ * Both expose run(job, onStart), cancel() and size.
  */
 export async function createRunner() {
   return (await WorkerPool.create(WORKER_URL, poolSize())) ?? new MainThreadRunner();
 }
 
 class WorkerPool {
-  kind = 'workers';
   #url;
   #idle = [];
   #queue = [];
@@ -118,7 +117,6 @@ class WorkerPool {
 }
 
 class MainThreadRunner {
-  kind = 'main thread';
   size = 1;
   #queue = [];
   #busy = false;

@@ -28,10 +28,12 @@
   <main>
     <section id="stage" class="stage" aria-label="Photo preview">
       <div id="drop-hint" class="drop-hint">
-        <p>Drop photos here or use <strong>Add photos</strong>.</p>
+        <p id="drop-text">Drop photos here, or click to add them.</p>
       </div>
       <canvas id="preview" role="img" aria-label="Photo preview" hidden></canvas>
-      <button id="zoom" type="button" class="button zoom" aria-pressed="false" hidden>Zoom to 100%</button>
+      <!-- The short labels are for phones, where the buttons would cover the photo. -->
+      <button id="compare" type="button" class="button compare" aria-label="Hold to compare" title="Hold to see the photo without changes" disabled hidden><span class="long">Hold to compare</span><span class="short">Compare</span></button>
+      <button id="zoom" type="button" class="button zoom" aria-pressed="false" hidden><span class="long"></span><span class="short"></span></button>
     </section>
 
     <aside id="panel" class="panel" data-tab="photos" aria-label="Photos and adjustments">
@@ -60,7 +62,6 @@
           <div id="style-list" class="style-list"></div>
           <button id="save-style" type="button" class="chip add" disabled>+ Save style</button>
         </div>
-        <button id="delete-style" type="button" class="link delete-style" hidden></button>
         <div class="control">
           <label for="exposure">Exposure <output for="exposure"></output></label>
           <input id="exposure" name="exposure" type="range" min="-2" max="2" step="0.05" value="0">
@@ -137,9 +138,9 @@
         </details>
 
         <div class="row">
-          <button id="compare" type="button" class="button" disabled>Hold to compare</button>
           <button id="reset" type="button" class="button" disabled>Reset all</button>
         </div>
+        <button id="delete-style" type="button" class="link delete-style" hidden></button>
         </section>
 
         <fieldset class="export" data-section="ai">
