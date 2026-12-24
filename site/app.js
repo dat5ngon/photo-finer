@@ -630,7 +630,7 @@ function deleteStyle() {
 }
 
 /** The chosen frame and what to write on it, or null. The same for all photos; see frameFor. */
-/** The current frame's thickness in percent, 0 for a frame without a border. */
+/** The current frame's thickness in percent. */
 function chosenWidth() {
   return frameWidth(els.frame.value, state.thickness[els.frame.value]);
 }
@@ -673,7 +673,7 @@ function rememberFrame() {
 /** Keeps to the slider's limits, as stored values can be anything. */
 function setThickness(kind, width) {
   els.frameWidth.value = String(frameWidth(kind, width));
-  if (frameWidth(kind)) state.thickness[kind] = Number(els.frameWidth.value);
+  if (kind !== 'none') state.thickness[kind] = Number(els.frameWidth.value);
 }
 
 function restoreFrame() {
@@ -700,8 +700,8 @@ function updateFrame() {
   const on = els.frame.value !== 'none';
   updateFrameNote();
   const width = chosenWidth();
-  els.thickness.hidden = !width;
-  if (width) els.frameWidth.value = String(width);
+  els.thickness.hidden = !on;
+  els.frameWidth.value = String(width);
   outputFor('frame-width').textContent = `${width}%`;
   thicknessRuler.show();
   els.frameText.hidden = !on;
@@ -2594,7 +2594,7 @@ listFrames();
 chooseDial(state.dial);
 straightenRuler.use(els.straighten, { label: 'Straighten', ticks: 30, major: 5, describe: degrees });
 strengthRuler.use(els.aiStrength, { label: 'AI strength', ticks: 18, major: 6, describe: (value) => `${value}%` });
-thicknessRuler.use(els.frameWidth, { label: 'Border thickness', ticks: 28, major: 10, describe: (value) => `${value}%` });
+thicknessRuler.use(els.frameWidth, { label: 'Border thickness', ticks: 30, major: 10, describe: (value) => `${value}%` });
 arrange();
 updateOutputs();
 $('text-author').value = readPref(AUTHOR_KEY) ?? '';

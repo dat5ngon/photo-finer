@@ -23,16 +23,25 @@ test('makes room for text at the bottom', () => {
 
 test('an info bar needs details, and leaves the other edges of the photo alone', () => {
   const lines = [{ text: 'X100', title: true }];
-  const bar = placeInFrame(400, 300, { kind: 'info-white', width: 9, lines });
+  const bar = placeInFrame(400, 300, { kind: 'info-white', lines });
   assert.deepEqual([bar.x, bar.y, bar.width, bar.height, bar.band], [0, 0, 400, 336, 36]);
-  assert.equal(placeInFrame(400, 300, { kind: 'info-white', width: 9, lines: [] }).height, 300);
+  assert.equal(placeInFrame(400, 300, { kind: 'info-white', lines: [] }).height, 300);
   assert.deepEqual(['white', 'instant', 'film', 'info-white', 'none'].map((kind) => frameWidth(kind)), [5, 5, 2.5, 0, 0]);
 });
 
 test('the thickness is a percentage, and old names still work', () => {
   assert.equal(placeInFrame(400, 300, { kind: 'white', width: 15 }).x, 45);
   assert.deepEqual(['thin', 'medium', 'wide', '8', undefined, 'x', -1].map((width) => frameWidth('black', width)), [2.5, 5, 7.5, 8, 5, 5, 5]);
-  assert.equal(frameWidth('info-white', 8), 0);
+  assert.equal(frameWidth('white', 0), 0);
+  assert.deepEqual([undefined, 'medium', 0, 8].map((width) => frameWidth('info-white', width)), [0, 0, 0, 8]);
+  assert.equal(frameWidth('none', 8), 0);
+});
+
+test('an info bar can have a border too, and keeps its band', () => {
+  const lines = [{ text: 'X100', title: true }];
+  const at = (width) => placeInFrame(400, 300, { kind: 'info-black', width, lines });
+  assert.deepEqual([at(5).x, at(5).y, at(5).width, at(5).band], [15, 15, 430, 36]);
+  assert.equal(at(15).band, 45);
 });
 
 test('a thicker instant frame stays heavier at the bottom', () => {
@@ -42,7 +51,7 @@ test('a thicker instant frame stays heavier at the bottom', () => {
 
 test('no photo grows by more than frameGrowth says, and by at most a third up to the usual thickness', () => {
   for (const kind of ['white', 'black', 'instant', 'info-white', 'info-black', 'museum', 'film']) {
-    for (const width of [undefined, 1, 2.5, 5, 7.5, 15]) {
+    for (const width of [undefined, 0, 1, 2.5, 5, 7.5, 15]) {
       for (const lines of [[], [{ text: 'Dawn', title: true }]]) {
         const frame = { kind, width, lines };
         const { area, edge } = frameGrowth(frame);

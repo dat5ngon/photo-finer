@@ -2,7 +2,7 @@
 
 /** What the thickness was called before it became a number; still found in stored settings. */
 const OLD_WIDTHS = { thin: 2.5, medium: 5, wide: 7.5 };
-/** side: thickness to start with, in percent of the photo's shorter side; 0 for none. below: what the bottom has on top of it. */
+/** side: thickness to start with, in percent of the photo's shorter side. below: what the bottom has on top of it. */
 const KINDS = {
   white: { color: '#ffffff', ink: '#2b2b2b', side: 5 },
   black: { color: '#000000', ink: '#e8e8e8', side: 5 },
@@ -43,11 +43,12 @@ export function placeInFrame(width, height, frame) {
   return { width: width + 2 * side, height: height + side + band, x: side, y: side, band, color: kind.color, ink: kind.ink, lines, ...kind.text };
 }
 
-/** The thickness to use, in percent: the wanted one if the frame has a border, or what it starts with. */
+/** The thickness to use, in percent: the wanted one, or what the frame starts with. */
 export function frameWidth(kind, wanted) {
   const start = KINDS[kind]?.side ?? 0;
-  const number = Number(OLD_WIDTHS[wanted] ?? wanted);
-  return start && number > 0 ? number : start;
+  // Info bars had no border under the old names, whichever was stored.
+  const number = start ? Number(OLD_WIDTHS[wanted] ?? wanted) : Number(wanted);
+  return KINDS[kind] && number >= 0 ? number : start;
 }
 
 /** How many times larger a frame can make a photo's area and its longer edge. A square photo grows most. */
