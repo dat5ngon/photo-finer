@@ -1,5 +1,6 @@
 // The gallery of photos saved in Safe Place: a grid of small copies, and one photo at a time in full.
 import { isMobile } from './device.js';
+import { canShare, downloadFile, shareFile } from './save.js';
 import { deletePhoto, listPhotos, listThumbs, loadPhoto, loadThumb, saveThumb } from './safe-place.js';
 
 const THUMB_EDGE = 320;
@@ -16,6 +17,7 @@ const els = {
   image: $('gallery-image'),
   previous: $('gallery-previous'),
   next: $('gallery-next'),
+  save: $('gallery-save'),
   remove: $('gallery-delete'),
   back: $('gallery-back'),
 };
@@ -25,6 +27,8 @@ let photos = [];
 let thumbTimes = new Map();
 let current = null;
 let fullUrl = null;
+/** The photo in view once it is loaded, as { name, make }. */
+let fullFile = null;
 /** Changes when the gallery opens or closes, so late answers are ignored. */
 let session = 0;
 /** The same for the photo in view. */
@@ -162,6 +166,8 @@ function freeFull() {
   els.image.removeAttribute('src');
   if (fullUrl) URL.revokeObjectURL(fullUrl);
   fullUrl = null;
+  fullFile = null;
+  els.save.disabled = true;
 }
 
 function showGrid() {
@@ -191,6 +197,8 @@ async function show(photo) {
     if (shown !== view) return;
     fullUrl = URL.createObjectURL(blob);
     els.image.src = fullUrl;
+    fullFile = { name: photo.name, make: () => blob };
+    els.save.disabled = false;
     note(about);
   } catch (e) {
     if (shown === view) note(`Cannot load the photo: ${errorText(e)}.`, true);
@@ -200,6 +208,21 @@ async function show(photo) {
 function step(by) {
   const photo = photos[photos.indexOf(current) + by];
   if (photo) show(photo);
+}
+
+/** Must call shareFile() straight from the tap. */
+async function saveCurrent() {
+  const file = fullFile;
+  if (!canShare(file)) {
+    downloadFile(file);
+    return;
+  }
+  try {
+    await shareFile(file);
+  } catch (e) {
+    if (e?.name === 'AbortError') return;
+    downloadFile(file);
+  }
 }
 
 async function removeCurrent() {
@@ -231,6 +254,7 @@ async function removeCurrent() {
 els.previous.addEventListener('click', () => step(-1));
 els.next.addEventListener('click', () => step(1));
 els.back.addEventListener('click', showGrid);
+els.save.addEventListener('click', saveCurrent);
 els.remove.addEventListener('click', removeCurrent);
 els.dialog.addEventListener('keydown', (event) => {
   if (!current) return;

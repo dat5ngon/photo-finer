@@ -27,6 +27,7 @@ import {
 } from './lib/ai.js';
 import {
   canPickFolder,
+  canShare,
   downloadFile,
   dropStoredResults,
   ensureWriteAccess,
@@ -37,6 +38,7 @@ import {
   pickOutputFolder,
   restoreResults,
   SafePlaceTarget,
+  shareFile,
   ZipTarget,
 } from './lib/save.js';
 import { openGallery } from './lib/gallery.js';
@@ -919,12 +921,6 @@ async function retryUpload() {
 
 // ---- Saving on tap (Safari, or after a failed upload) ----
 
-function canShare(file) {
-  if (!isIOS || !navigator.canShare) return false;
-  const blob = file.make();
-  return navigator.canShare({ files: [new File([blob], file.name, { type: blob.type })] });
-}
-
 /** @param {boolean} [restored] true for files kept from before a page reload @param {SafePlaceTarget[]} [uploads] */
 function setResults(files, restored = false, uploads = []) {
   state.results = files?.length ? { files, next: 0, unsaved: true, restored, uploads } : null;
@@ -969,7 +965,7 @@ function downloadResult() {
   resultSaved();
 }
 
-/** Must call share() straight from the tap. */
+/** Must call shareFile() straight from the tap. */
 async function saveResult() {
   const { results } = state;
   if (!results.share) {
@@ -977,9 +973,8 @@ async function saveResult() {
     return;
   }
   const file = results.files[results.next];
-  const blob = file.make();
   try {
-    await navigator.share({ files: [new File([blob], file.name, { type: blob.type })] });
+    await shareFile(file);
     if (state.results !== results) return;
     setStatus(`Shared ${file.name}.`);
     resultSaved();

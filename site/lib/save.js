@@ -1,4 +1,4 @@
-import { isMobile, savesOnTap } from './device.js';
+import { isIOS, isMobile, savesOnTap } from './device.js';
 import { listPhotos, MAX_UPLOAD_BYTES, savePhoto } from './safe-place.js';
 import { keysFrom, paddedKey, withStore } from './store.js';
 import { ZipBuilder } from './zip.js';
@@ -148,6 +148,21 @@ export async function restoreResults(baseName) {
   } catch {
     return [];
   }
+}
+
+function shareData({ name, make }) {
+  const blob = make();
+  return { files: [new File([blob], name, { type: blob.type })] };
+}
+
+/** Whether to offer the share menu for a file: on iPhone and iPad, where it is the way into Photos. */
+export function canShare(file) {
+  return isIOS && Boolean(navigator.canShare?.(shareData(file)));
+}
+
+/** Must run straight from the tap. Throws AbortError when the user closes the menu. */
+export async function shareFile(file) {
+  await navigator.share(shareData(file));
 }
 
 let tapUrl = null;
