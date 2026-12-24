@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 SITE = Path(__file__).resolve().parent / "site"
+SAFE_PLACE = SITE.parent.parent / "safe-place"  # next to this repository, as on the live site
 MOCK_ENDPOINT = "/api/ratings"
 
 
@@ -25,6 +26,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         ".onnx": "application/octet-stream",
     }
     mock_feedback = False
+
+    def translate_path(self, path):
+        if path.startswith("/safe-place/") and "/." not in path:
+            inside = super().translate_path(path[len("/safe-place") :])
+            return str(SAFE_PLACE / Path(inside).relative_to(SITE)) + ("/" if path.split("?")[0].endswith("/") else "")
+        return super().translate_path(path)
 
     def do_GET(self):
         if self.mock_feedback and self.path.split("?")[0] == "/config.json":

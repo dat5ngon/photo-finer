@@ -1,4 +1,5 @@
 import { isMobile, savesOnTap } from './device.js';
+import { listPhotos, MAX_UPLOAD_BYTES, savePhoto } from './safe-place.js';
 import { keysFrom, paddedKey, withStore } from './store.js';
 import { ZipBuilder } from './zip.js';
 
@@ -22,6 +23,14 @@ export function outputName(originalName, type) {
 function withSuffix(name, n) {
   const dot = name.lastIndexOf('.');
   return dot > 0 ? `${name.slice(0, dot)}-${n}${name.slice(dot)}` : `${name}-${n}`;
+}
+
+async function bytesOf(blob) {
+  try {
+    return await blob.arrayBuffer();
+  } catch {
+    throw new Error('the browser lost the finished photo, probably because memory ran low. Try a smaller size or fewer photos');
+  }
 }
 
 export function downloadBlob(blob, name) {
@@ -74,7 +83,7 @@ export class FolderTarget {
     return `Saved ${count} to folder "${this.#dir.name}"`;
   }
 
-  /** Writes are serialized so two results with the same name cannot both claim it. */
+  /** Writes are serialized so two results with the same name cannot both claim it. Resolves with { name, kept }. */
   save(name, blob) {
     const write = this.#chain.then(() => this.#write(name, blob));
     this.#chain = write.catch(() => {});
@@ -96,7 +105,7 @@ export class FolderTarget {
       await writable.abort().catch(() => {});
       throw e;
     }
-    return finalName;
+    return { name: finalName, kept: false };
   }
 
   async #freeName(name) {
@@ -152,12 +161,13 @@ export function downloadFile(file) {
 }
 
 /**
- * Collects results as ZIP parts; a batch of one stays a plain photo. Downloads them at the end, or with
- * savesOnTap leaves them in `files` as { name, make } for the user to save, where make() returns a new Blob.
+ * Collects results as ZIP parts; a batch of one stays a plain photo. Downloads them at the end;
+ * `keep` leaves them in `files` as { name, make } for the user to save, where make() returns a new Blob.
  */
 export class ZipTarget {
-  savesOnTap = savesOnTap;
   files = [];
+  /** With keep: each result as { name, data, type }. */
+  entries = [];
   #baseName;
   #zip = new ZipBuilder();
   #names = new Set();
@@ -165,8 +175,9 @@ export class ZipTarget {
   #partsSaved = 0;
   #stored = 0;
 
-  constructor(baseName) {
+  constructor(baseName, keep = savesOnTap) {
     this.#baseName = baseName;
+    this.savesOnTap = keep;
   }
 
   /** For the status line, after finish(); `count` is like "2 of 3". */
@@ -175,19 +186,14 @@ export class ZipTarget {
     return `Downloaded ${count}${zips > 1 ? ` as ${zips} ZIPs` : zips ? ' as a ZIP' : ''}`;
   }
 
+  /** Resolves with { name, kept }; kept means the user has yet to save it. */
   async save(name, blob, crc) {
     let finalName = name;
     for (let n = 1; this.#names.has(finalName); n++) finalName = withSuffix(name, n);
     this.#names.add(finalName);
     // A copy in page memory: Safari may drop a blob made in a worker, but not this.
     let data = blob;
-    if (savesOnTap) {
-      try {
-        data = new Uint8Array(await blob.arrayBuffer());
-      } catch {
-        throw new Error('the browser lost the finished photo, probably because memory ran low. Try a smaller size or fewer photos');
-      }
-    }
+    if (savesOnTap) data = new Uint8Array(await bytesOf(blob));
     const entry = { name: finalName, data, type: blob.type, crc };
     this.collect(entry);
     if (savesOnTap) {
@@ -195,7 +201,7 @@ export class ZipTarget {
       const key = paddedKey(RESULT_PREFIX, this.#stored++);
       await withStore('readwrite', (store) => store.put(entry, key)).catch(() => {});
     }
-    return finalName;
+    return { name: finalName, kept: this.savesOnTap };
   }
 
   /** Takes in the results an interrupted run left on this device; returns how many. */
@@ -217,6 +223,7 @@ export class ZipTarget {
   }
 
   collect({ name, data, type, crc }) {
+    if (this.savesOnTap) this.entries.push({ name, data, type });
     if (!this.#zip.fits(data.size ?? data.byteLength)) this.#flush();
     this.#zip.add(name, data, crc);
     this.#first ??= { name, data, type };
@@ -233,7 +240,7 @@ export class ZipTarget {
   }
 
   #deliver(name, make) {
-    if (savesOnTap) this.files.push({ name, make });
+    if (this.savesOnTap) this.files.push({ name, make });
     else downloadBlob(make(), name);
   }
 
@@ -243,5 +250,99 @@ export class ZipTarget {
     const zip = this.#zip;
     this.#deliver(`${this.#baseName}${suffix}.zip`, () => zip.finish());
     this.#zip = new ZipBuilder();
+  }
+}
+
+/**
+ * Uploads each result to Safe Place as soon as it is ready. What cannot be uploaded stays in `files` for the user
+ * to save, and retry() uploads it later.
+ */
+export class SafePlaceTarget {
+  savesOnTap = false;
+  files = [];
+  /** Why the last upload failed. */
+  problem = '';
+  #kept;
+  #overwrite;
+  #taken = new Set();
+  #listed = false;
+  #stopped = false;
+  #chain = Promise.resolve();
+
+  /** @param {boolean} overwrite replaces photos of earlier runs; photos of the same run never replace each other */
+  constructor(baseName, overwrite) {
+    this.#kept = new ZipTarget(baseName, true);
+    this.#overwrite = overwrite;
+  }
+
+  report(count) {
+    return `Saved ${count} to Safe Place`;
+  }
+
+  /** How many results wait for retry(). */
+  get waiting() {
+    return this.#kept.entries.length;
+  }
+
+  /** One at a time, so results with the same name get different ones. Resolves with { name, kept }. */
+  save(name, blob, crc) {
+    const saving = this.#chain.then(() => this.#save(name, blob, crc));
+    this.#chain = saving.catch(() => {});
+    return saving;
+  }
+
+  /**
+   * Uploads what is waiting. onSaved gets the name it had and the name it got. Throws at the first failure,
+   * except for photos that are too large, which stay.
+   */
+  async retry(onSaved) {
+    for (const entry of [...this.#kept.entries]) {
+      const bytes = await new Blob([entry.data]).arrayBuffer();
+      if (bytes.byteLength > MAX_UPLOAD_BYTES) continue;
+      const name = await this.#upload(entry.name, bytes, entry.type);
+      this.#kept.entries.splice(this.#kept.entries.indexOf(entry), 1);
+      onSaved(entry.name, name);
+    }
+  }
+
+  addStored() {
+    return this.#kept.addStored();
+  }
+
+  keepStored() {
+    return this.#kept.keepStored();
+  }
+
+  async finish() {
+    await this.#chain;
+    await this.#kept.finish();
+    this.files = this.#kept.files.map((file) => ({ ...file, uploadable: true }));
+  }
+
+  async #save(name, blob, crc) {
+    const bytes = await bytesOf(blob);
+    if (bytes.byteLength > MAX_UPLOAD_BYTES) {
+      this.problem = `larger than Safe Place's limit of ${MAX_UPLOAD_BYTES / 1024 / 1024} MB`;
+    } else if (!this.#stopped) {
+      try {
+        return { name: await this.#upload(name, bytes, blob.type), kept: false };
+      } catch (e) {
+        this.problem = e.signedOut ? 'the Safe Place sign-in has ended' : e.message;
+        this.#stopped = true; // the rest would wait for the same failure
+      }
+    }
+    return this.#kept.save(name, new Blob([bytes], { type: blob.type }), crc);
+  }
+
+  async #upload(name, bytes, type) {
+    if (!this.#overwrite && !this.#listed) {
+      for (const photo of await listPhotos()) this.#taken.add(photo.name);
+      this.#listed = true;
+    }
+    let finalName = name;
+    for (let n = 1; this.#taken.has(finalName); n++) finalName = withSuffix(name, n);
+    await savePhoto(finalName, bytes, type);
+    this.#taken.add(finalName);
+    return finalName;
   }
 }

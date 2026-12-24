@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- Hidden frame of lib/safe-place.js, and the only page that may contact Google Drive. It is a page of this app
+       because browsers refuse Safe Place's own page inside a cross-origin isolated one (see sw.js). -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; connect-src https://www.googleapis.com; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
+  <title>Photo Finer: Safe Place connection</title>
+  <script src="../safe-place/bridge.js"></script>
+</head>
+<body></body>
+</html>

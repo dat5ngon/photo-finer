@@ -1,11 +1,12 @@
 # Photo Finer
 
-Browser-only photo enhancer. Photos never leave the device. Plan: `ideas/Client-side photo enhancer plan.md`.
+Browser-only photo enhancer. Photos stay on the device unless the user saves them to Safe Place (their own Google Drive). Plan: `ideas/Client-side photo enhancer plan.md`.
 
 ## Status
 
 - Phase 1 (core editor): WebGL2 adjustments (exposure, contrast, saturation, sharpen, denoise), live preview, before/after compare.
 - Phase 2 (batch and save): add many photos or a whole folder, apply the same settings to all, process them in parallel Web Workers, and save each result to a chosen folder as it finishes (Chrome, Edge, Opera desktop) or download everything as one ZIP (other browsers, and all phones).
+- Safe Place: finished photos can go to the user's Google Drive through [Safe Place](https://dat5ngon.github.io/safe-place/), with a gallery to view and delete them, and a Sync button for styles and the author name.
 - Phase 3 (AI Enhance v1): 2x or 4x upscaling with the Real-ESRGAN compact model through ONNX Runtime Web, on WebGPU when available and WASM otherwise; model version picker with rollback; Service Worker for offline use and model caching.
 - AI modes (model v2): Smart Finer and Smart Denoise (Light or Strong) at the same size, Upscale 2x or 4x, an AI strength slider, and a quick try-out on a spot of the photo with a time estimate.
 - Editing UI: one-screen layout with the photo and Process always visible (tabs on phones), thumbnails, 100% zoom that matches the saved file pixel for pixel, Saved or Changed status, and Undo after Clear.
@@ -28,7 +29,8 @@ Then open http://localhost:8080. `serve.py` serves `site/` with the right MIME t
 - `site/lib/process.js`: decode, adjust and encode one photo at full size; shared by workers and the main thread.
 - `site/lib/auto.js`: Auto's measurements and rules. `site/lib/styles.js`: saved styles. `site/lib/frame.js`: frame sizes and placement. `site/lib/caption.js`: text on the frame. `site/lib/exif.js`: reads author and camera details from JPEG files.
 - `site/lib/runner.js`: worker pool (cores - 1, at most 4, at most 2 on phones), with a main-thread fallback where workers cannot use WebGL2.
-- `site/lib/save.js`: folder saving (File System Access API, folder remembered in IndexedDB) and ZIP download.
+- `site/lib/save.js`: folder saving (File System Access API, folder remembered in IndexedDB), ZIP download and Safe Place uploads.
+- `site/drive.html`, `site/lib/safe-place.js`: the connection to Safe Place. `site/lib/gallery.js`: the gallery. `site/lib/sync.js`: merging styles and the author name.
 - `site/lib/prefs.js`: small remembered choices in localStorage, safe when the browser blocks it.
 - `site/app.webmanifest`, `site/icons/`: name and icon for Add to Home Screen.
 - `site/lib/store.js`: the one IndexedDB store, used by the page and the AI worker.
@@ -59,12 +61,16 @@ Then open http://localhost:8080. `serve.py` serves `site/` with the right MIME t
 
 - Auto uses no AI model: brightness percentiles and color strength from a 256 px copy, noise and edge sharpness from five full-size crops (about 30 ms for 12 MP on a laptop). The limits were tuned on eight Kodak photos, darkened, flattened, blurred and with added noise. It cannot recognize scenes, so night, sunset or snow photos may need a manual touch. Browsers shrink photos differently, so the values can differ slightly between them.
 - With Auto on, each photo in a batch gets its own values; moving a slider turns it off and applies the values on screen to all photos. With an AI mode on, Auto leaves Sharpen and Denoise at 0.
-- Styles hold the five slider values only, in this browser's localStorage. Safari may delete them after seven days of use without a visit to the site.
+- Styles hold the five slider values only, in this browser's localStorage, and in Safe Place after a Sync. Safari may delete them after seven days of use without a visit to the site.
 - A frame adds canvas around the photo before its only encode: the photo's pixels are identical with and without it. It grows the image by at most a third, so a 12 MP photo stays under Safari's 16.7 MP canvas limit; larger photos may be reduced there. The 100% view leaves the frame out.
 - Frame text: ticked fields left empty come from each photo's EXIF data (JPEG only), typed text replaces it for all photos, and the title belongs to one photo. The app does not read the GPS position; a place name is typed by hand. Saved files carry no EXIF data themselves, as before. The author name is remembered in this browser.
 - The fitted preview renders a screen-sized copy, so Sharpen and Denoise look weaker there than in the saved file. The 100% view uses the full-size photo and the export shader; it holds the decoded photo in memory (about 48 MB for 12 MP) until you leave it.
 - See-through parts of PNG and WebP photos become white, as JPEG has no transparency.
 - Preview gestures: double-click or double-tap zooms, a drag or the arrow keys move the zoomed photo, Escape leaves it, and a single click tries AI there when a mode is on.
+- Safe Place: `drive.html` is a hidden frame that runs `../safe-place/bridge.js` (published by the safe-place repository, so that one has to be deployed first). Other apps embed Safe Place's own page, but browsers refuse that inside our cross-origin isolated page. Only `drive.html` may contact Google (see its CSP). The user signs in on Safe Place; Photo Finer reads that sign-in for each request, and it lasts about an hour. Only Google accounts listed as test users of the Safe Place project can sign in.
+- Photos go to `SafePlace/photo-finer/`, one file each, at most 20 MB. "Replace photos with the same name" is on by default; photos of one run never replace each other. A photo that cannot be uploaded stays in the app, to save here or upload again.
+- The gallery makes its small copies itself, the first time a photo is shown, and keeps them in `SafePlace/photo-finer-thumbs/`. Delete moves the photo to the Google Drive trash.
+- Sync merges `SafePlace/photo-finer/settings.json` with this device: the newest change of each style wins, deletions included. It runs only when the button is used.
 - Folder saving never overwrites: a second run writes `name-enhanced-1.jpg` and so on.
 - Safari, and every browser on iPhone and iPad: nothing downloads by itself. The app keeps the finished bytes in page memory until they are saved and the next run starts, plus a copy in IndexedDB that survives a page reload (deleted after sharing, on Discard, or at the next run), and shows a Save button; on iPhone and iPad it opens the share sheet, with a plain download as the alternative. This avoids Safari's "WebKitBlobResource error 1", seen after AI runs; the exact cause is not confirmed. The AI worker is shut down after each batch there to free memory. See `site/lib/device.js`.
 - iPhone and iPad run AI in our own WebGPU shaders (`site/lib/gpu-model.js`), which read the same ONNX files. ONNX Runtime's GPU build needs Asyncify, and Safari on iOS 26 runs out of memory while optimizing that file (https://bugs.webkit.org/show_bug.cgi?id=304810, https://github.com/microsoft/onnxruntime/issues/26827): an iPhone SE 2022 crashed at the same point every time. On that iPhone our version took 2.0 minutes for a 12.3 MP photo, against about 18 minutes per photo on the CPU. Its results match the CPU's (48 dB PSNR or more in every mode).

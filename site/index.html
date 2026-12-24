@@ -6,7 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <title>Photo Finer</title>
-  <meta name="description" content="Enhance photos in your browser with sliders, frames and AI. Photos never leave your device.">
+  <meta name="description" content="Enhance photos in your browser with sliders, frames and AI. Photos stay on your device unless you save them to Safe Place.">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#18181b" media="(prefers-color-scheme: dark)">
   <link rel="icon" type="image/png" href="icons/icon-180.png">
@@ -18,7 +18,7 @@
 <body>
   <header>
     <h1>Photo Finer</h1>
-    <p class="tagline">Runs in your browser. Photos never leave this device.</p>
+    <p class="tagline">Runs in your browser. Photos stay on your device unless you save them to Safe Place.</p>
     <button id="add-photos" type="button" class="button primary">Add photos</button>
     <button id="add-folder" type="button" class="button">Add folder</button>
     <input id="file-input" type="file" accept="image/*" multiple hidden>
@@ -195,17 +195,28 @@
             <label for="quality">Quality <output for="quality"></output></label>
             <input id="quality" type="range" min="0.5" max="1" step="0.01" value="0.92">
           </div>
-          <div id="save-row" class="row">
+          <div class="row">
             <label for="save-mode">Save to</label>
             <select id="save-mode">
               <option value="folder">A folder</option>
               <option value="zip">Downloads (ZIP if several)</option>
+              <option value="safeplace">Safe Place</option>
             </select>
           </div>
           <div id="folder-row" class="row folder-row">
             <span id="folder-name" class="folder-name">No folder chosen</span>
             <button id="choose-folder" type="button" class="button small">Choose</button>
           </div>
+          <label id="overwrite-row" class="check"><input id="overwrite" type="checkbox" checked> Replace photos with the same name</label>
+        </fieldset>
+
+        <fieldset class="export" data-section="export">
+          <legend>Safe Place</legend>
+          <div class="row">
+            <button id="open-gallery" type="button" class="button">Gallery</button>
+            <button id="sync" type="button" class="button">Sync styles</button>
+          </div>
+          <p class="hint">Your own Google Drive, through <a href="../safe-place/" target="_blank" rel="noopener">Safe Place</a>. Sync shares your styles and author name between your devices.</p>
         </fieldset>
       </form>
       </div>
@@ -222,11 +233,12 @@
           <button id="resume-run" type="button" class="button primary">Continue</button>
           <button id="discard-run" type="button" class="link">Discard this run</button>
         </div>
-        <!-- Safari only: see savesOnTap in lib/device.js. -->
+        <!-- Safari (see savesOnTap in lib/device.js), and photos that could not be uploaded to Safe Place. -->
         <div id="results" class="results" hidden>
           <button id="save-result" type="button" class="button primary">Save photo</button>
           <button id="download-result" type="button" class="link" hidden>Download instead</button>
           <button id="discard-result" type="button" class="link" hidden>Discard</button>
+          <button id="retry-upload" type="button" class="link" hidden>Try Safe Place again</button>
         </div>
         <button id="show-failed" type="button" class="link error" hidden></button>
         <button id="undo-clear" type="button" class="link" hidden>Undo clear</button>
@@ -245,6 +257,35 @@
         <button id="style-cancel" type="button" class="button">Cancel</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="signin-dialog" class="style-dialog" aria-labelledby="signin-title">
+    <form method="dialog">
+      <h2 id="signin-title">Sign in to Safe Place</h2>
+      <p class="hint">Safe Place opens in a new tab. Sign in there with Google, then come back here. A sign-in lasts about an hour.</p>
+      <div class="row">
+        <a class="button primary" href="../safe-place/" target="_blank" rel="noopener">Open Safe Place</a>
+        <button type="submit" class="button">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="gallery" class="gallery" aria-labelledby="gallery-title">
+    <form method="dialog" class="gallery-head">
+      <h2 id="gallery-title">Safe Place gallery</h2>
+      <button class="button small">Close</button>
+    </form>
+    <p id="gallery-note" class="hint" role="status"></p>
+    <ul id="gallery-grid" class="gallery-grid"></ul>
+    <div id="gallery-viewer" class="gallery-viewer" hidden>
+      <img id="gallery-image" alt="">
+      <div class="row">
+        <button id="gallery-back" type="button" class="button">All photos</button>
+        <button id="gallery-previous" type="button" class="button">Previous</button>
+        <button id="gallery-next" type="button" class="button">Next</button>
+        <button id="gallery-delete" type="button" class="button danger">Delete</button>
+      </div>
+    </div>
   </dialog>
 
   <dialog id="try-dialog" class="try-dialog" aria-labelledby="try-title">

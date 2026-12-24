@@ -1,7 +1,7 @@
 {
   "name": "Photo Finer",
   "short_name": "Photo Finer",
-  "description": "Enhance photos in your browser. Photos never leave your device.",
+  "description": "Enhance photos in your browser. Photos stay on your device unless you save them to Safe Place.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

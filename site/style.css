@@ -253,6 +253,25 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 
 .folder-row { justify-content: space-between; }
 .folder-name { font-size: 0.8rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.check { display: flex; align-items: center; gap: 0.4rem; font-size: 0.875rem; }
+.hint a { color: var(--accent-strong); }
+a.button { text-decoration: none; }
+.button.danger { color: var(--danger); }
+
+.gallery { width: min(1100px, 94vw); height: 90vh; height: 90dvh; max-height: none; padding: 1rem; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); }
+.gallery[open] { display: flex; flex-direction: column; gap: 0.6rem; }
+.gallery::backdrop { background: rgb(0 0 0 / 0.6); }
+.gallery-head { display: flex; justify-content: space-between; align-items: center; }
+.gallery h2 { margin: 0; font-size: 1rem; }
+.gallery .error { color: var(--danger); }
+.gallery-grid { flex: 1; min-height: 0; margin: 0; padding: 3px; overflow-y: auto; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(150px, 45%), 1fr)); gap: 0.6rem; align-content: start; }
+.gallery-grid li { min-width: 0; }
+.gallery-item { display: block; width: 100%; padding: 0; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; font-size: 0.75rem; text-align: left; cursor: pointer; }
+.gallery-item img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 4px; background: var(--stage); }
+.gallery-item .name { display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gallery-item:focus-visible { outline: 3px solid var(--accent); outline-offset: 0; }
+.gallery-viewer { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 0.6rem; }
+.gallery-viewer img { flex: 1; min-height: 0; width: 100%; object-fit: contain; background: var(--stage); }
 progress { width: 100%; }
 
 .status { margin: 0; min-height: 1.25rem; font-size: 0.8rem; color: var(--muted); }
@@ -278,7 +297,10 @@ progress { width: 100%; }
   .results .button, .results.done .button { grid-column: 4 / -1; grid-row: 1; width: auto; align-self: stretch; padding-inline: 0.5rem; }
   .action-bar:has(#download-result:not([hidden])) > .status { grid-column: 1 / 5; grid-row: 2; }
   #download-result { grid-column: 5 / -1; grid-row: 2; text-align: right; }
-  #discard-result { grid-column: 1 / -1; }
+  #discard-result, #retry-upload { grid-column: 1 / -1; }
+  .check { min-height: 44px; }
+  .check input { width: 20px; height: 20px; margin: 0; }
+  .gallery { width: 100vw; max-width: none; height: 100dvh; margin: 0; padding: 0.75rem; border: 0; border-radius: 0; }
   /* After sharing: no bar until a setting changes or a message comes. */
   .action-bar.saved > .results, .action-bar.saved.quiet > .status, .action-bar.saved.idle > .row, .action-bar.saved.quiet.idle { display: none; }
   .queue { margin: 0; }

@@ -5,13 +5,14 @@ import { captionLines } from './lib/caption.js';
 import { readExif } from './lib/exif.js';
 import { hasWidths } from './lib/frame.js';
 import { readPref, writePref } from './lib/prefs.js';
+import { isSignedIn, loadSettings, saveSettings } from './lib/safe-place.js';
 import { findStyle, loadStyles, MAX_STYLES, putStyle, sameParams, storeStyles } from './lib/styles.js';
 import { dropThumbnails, lazyThumbnail } from './lib/thumbs.js';
 import { inputSize, tileCount } from './lib/tile.js';
 import { visibleArea } from './lib/view.js';
 import { crashSuspect, describeStop, dropJob, endRecord, enhanceInSections, finishPhoto, loadJob, noteEngine, noteProgress, saveJob, startRecord } from './lib/resume.js';
 import { createRunner } from './lib/runner.js';
-import { isIOS, isMobile } from './lib/device.js';
+import { isIOS, isMobile, savesOnTap } from './lib/device.js';
 import { initFeedback, sendRating } from './lib/feedback.js';
 import {
   AI_MODES,
@@ -35,8 +36,11 @@ import {
   outputName,
   pickOutputFolder,
   restoreResults,
+  SafePlaceTarget,
   ZipTarget,
 } from './lib/save.js';
+import { openGallery } from './lib/gallery.js';
+import { cleanDeletions, mergeSettings, readSettings, toFile } from './lib/sync.js';
 
 const MAX_FILE_BYTES = 200 * 1024 * 1024;
 const MAX_FILES = 500;
@@ -44,6 +48,10 @@ const MAX_PREVIEW_EDGE = 2048;
 const TRY_SIZE = 256;
 const ZIP_NAME = 'enhanced-photos';
 const AUTHOR_KEY = 'author';
+const AUTHOR_TIME_KEY = 'author-changed';
+const DELETED_STYLES_KEY = 'styles-deleted';
+const SAVE_MODE_KEY = 'save-mode';
+const OVERWRITE_KEY = 'overwrite';
 /** Frame texts that can come from the photo itself. */
 const PHOTO_TEXTS = ['author', 'camera', 'lens', 'settings', 'date'];
 const DOUBLE_TAP_MS = 300;
@@ -114,6 +122,11 @@ const els = {
   folderRow: $('folder-row'),
   folderName: $('folder-name'),
   chooseFolder: $('choose-folder'),
+  overwriteRow: $('overwrite-row'),
+  overwrite: $('overwrite'),
+  openGallery: $('open-gallery'),
+  sync: $('sync'),
+  signinDialog: $('signin-dialog'),
   progress: $('progress'),
   process: $('process'),
   cancel: $('cancel'),
@@ -126,6 +139,7 @@ const els = {
   saveResult: $('save-result'),
   downloadResult: $('download-result'),
   discardResult: $('discard-result'),
+  retryUpload: $('retry-upload'),
   showFailed: $('show-failed'),
   undoClear: $('undo-clear'),
   scopeNote: $('scope-note'),
@@ -172,7 +186,10 @@ const state = {
   /** At 100%: the full-size image and the visible part of it. Null when the photo is fitted. */
   zoom: null,
   cancelRequested: false,
-  /** Finished files waiting for a tap (Safari): { files, next, unsaved, restored }. Kept until the next run. */
+  /**
+   * Finished files waiting for a tap (Safari, or a failed upload): { files, next, unsaved, restored, uploads }.
+   * uploads are the Safe Place targets that can try again. Kept until the next run.
+   */
   results: null,
   /** An AI run cut off by a page reload: { settings, photos }. */
   job: null,
@@ -320,7 +337,7 @@ function changeStyles(change) {
 
 function updateStyleHint() {
   const old = findStyle(state.styles, els.styleName.value);
-  els.styleHint.textContent = old ? `Replaces your style "${old.name}".` : 'Keeps the five slider values shown now, on this device only.';
+  els.styleHint.textContent = old ? `Replaces your style "${old.name}".` : 'Keeps the five slider values shown now.';
 }
 
 function openStyleDialog() {
@@ -347,10 +364,19 @@ function saveStyle(event) {
   setStatus(`Saved style "${name}".`);
 }
 
+function deletedStyles() {
+  try {
+    return cleanDeletions(JSON.parse(readPref(DELETED_STYLES_KEY)));
+  } catch {
+    return [];
+  }
+}
+
 function deleteStyle() {
   const { name } = els.deleteStyle.dataset;
   if (!window.confirm(`Delete the style "${name}"?`)) return;
   if (!changeStyles((styles) => styles.filter((style) => style !== findStyle(styles, name)))) return;
+  writePref(DELETED_STYLES_KEY, JSON.stringify([...deletedStyles(), { name, at: Date.now() }]));
   state.lastStyle = '';
   setStatus(`Deleted style "${name}".`);
   els.auto.focus();
@@ -466,6 +492,9 @@ function updateQueueUi() {
   const busy = state.running || state.trying;
   for (const item of state.items) item.removeButton.disabled = busy;
   els.process.disabled = busy || n === 0;
+  els.openGallery.disabled = busy;
+  els.sync.disabled = busy;
+  els.retryUpload.disabled = busy;
   els.clear.disabled = busy || n === 0;
   els.addPhotos.disabled = busy || !state.renderer;
   els.addFolder.disabled = busy || !state.renderer;
@@ -771,6 +800,7 @@ function photoPoint(event) {
 function updateFolderUi() {
   const useFolder = els.saveMode.value === 'folder';
   els.folderRow.hidden = !useFolder;
+  els.overwriteRow.hidden = els.saveMode.value !== 'safeplace';
   els.folderName.textContent = state.outputDir ? state.outputDir.name : 'No folder chosen';
 }
 
@@ -787,6 +817,7 @@ async function chooseFolder() {
 
 /** Must run straight from the click: the folder picker and permission prompt need a user gesture. */
 async function openTarget() {
+  if (els.saveMode.value === 'safeplace') return (await connectSafePlace()) ? new SafePlaceTarget(ZIP_NAME, els.overwrite.checked) : null;
   if (els.saveMode.value !== 'folder') return new ZipTarget(ZIP_NAME);
   if (!state.outputDir && !(await chooseFolder())) return null;
   if (!(await ensureWriteAccess(state.outputDir))) {
@@ -796,7 +827,97 @@ async function openTarget() {
   return new FolderTarget(state.outputDir);
 }
 
-// ---- Saving on tap (Safari) ----
+// ---- Safe Place ----
+
+/** True when signed in. Otherwise says what to do. */
+async function connectSafePlace() {
+  setStatus('Connecting to Safe Place...');
+  try {
+    if (await isSignedIn()) return true;
+    setStatus('Sign in to Safe Place first.', true);
+    els.signinDialog.showModal();
+  } catch (e) {
+    setStatus(`Cannot reach Safe Place: ${errorText(e)}.`, true);
+  }
+  return false;
+}
+
+/** Runs an action that needs Safe Place, with the other actions off meanwhile. */
+async function withSafePlace(action) {
+  if (state.running || state.trying) return;
+  state.trying = true;
+  updateQueueUi();
+  try {
+    if (await connectSafePlace()) await action();
+  } catch (e) {
+    setStatus(`Safe Place: ${errorText(e)}.`, true);
+    if (e?.signedOut) els.signinDialog.showModal();
+  } finally {
+    state.trying = false;
+    updateQueueUi();
+  }
+}
+
+async function showGallery() {
+  setStatus('');
+  await openGallery();
+}
+
+/** Merges the styles and author name of this device with those in Safe Place, and stores the result in both. */
+async function syncSettings() {
+  setStatus('Syncing...');
+  const file = await loadSettings();
+  const remote = readSettings(file, DEFAULT_PARAMS);
+  const local = {
+    styles: loadStyles(DEFAULT_PARAMS),
+    deleted: deletedStyles(),
+    author: { value: readPref(AUTHOR_KEY) ?? '', at: Number(readPref(AUTHOR_TIME_KEY)) || 0 },
+  };
+  const merged = mergeSettings(local, remote);
+  if (!file || JSON.stringify(merged) !== JSON.stringify(remote)) await saveSettings(toFile(merged));
+  if (!changeStyles(() => merged.styles.slice(0, MAX_STYLES))) return;
+  writePref(DELETED_STYLES_KEY, JSON.stringify(merged.deleted));
+  writePref(AUTHOR_KEY, merged.author.value);
+  writePref(AUTHOR_TIME_KEY, String(merged.author.at));
+  if ($('text-author').value !== merged.author.value) {
+    $('text-author').value = merged.author.value;
+    updateFrame();
+  }
+  const extra = merged.styles.length - MAX_STYLES;
+  setStatus(`Synced ${plural(merged.styles.length, 'style')}${merged.author.value ? ' and the author name' : ''}.${extra > 0 ? ` This device shows the first ${MAX_STYLES}.` : ''}`);
+}
+
+/** Uploads photos that could not be uploaded during the run. */
+async function retryUpload() {
+  const { results } = state;
+  setStatus('Uploading...');
+  let count = 0;
+  try {
+    for (const target of results.uploads) {
+      await target.retry((from, to) => {
+        count++;
+        const item = state.items.find((i) => i.status === 'ready' && i.savedName === from);
+        if (!item) return;
+        item.savedName = to;
+        setItemStatus(item, 'saved', to);
+      });
+    }
+  } finally {
+    refreshSaved();
+  }
+  results.uploads = results.uploads.filter((target) => target.waiting);
+  if (results.uploads.length) {
+    updateResults();
+    setStatus(`Uploaded ${plural(count, 'photo')}. The rest is too large for Safe Place: save it here.`, true);
+    return;
+  }
+  const others = results.files.slice(results.next).filter((file) => !file.uploadable);
+  setResults(others);
+  if (!others.length) await dropStoredResults();
+  setStatus(`Saved ${plural(count, 'photo')} to Safe Place.`);
+}
+
+// ---- Saving on tap (Safari, or after a failed upload) ----
 
 function canShare(file) {
   if (!isIOS || !navigator.canShare) return false;
@@ -804,9 +925,9 @@ function canShare(file) {
   return navigator.canShare({ files: [new File([blob], file.name, { type: blob.type })] });
 }
 
-/** @param {boolean} [restored] true for files kept from before a page reload */
-function setResults(files, restored = false) {
-  state.results = files?.length ? { files, next: 0, unsaved: true, restored } : null;
+/** @param {boolean} [restored] true for files kept from before a page reload @param {SafePlaceTarget[]} [uploads] */
+function setResults(files, restored = false, uploads = []) {
+  state.results = files?.length ? { files, next: 0, unsaved: true, restored, uploads } : null;
   els.actionBar.classList.remove('saved');
   updateResults();
 }
@@ -825,6 +946,7 @@ function updateResults() {
   results.share = canShare(file);
   els.downloadResult.hidden = !results.share;
   els.discardResult.hidden = !results.restored;
+  els.retryUpload.hidden = !results.unsaved || !results.uploads.length;
 }
 
 /** Moves on to the next part, or marks the photos saved after the last one. */
@@ -843,7 +965,7 @@ function resultSaved() {
 function downloadResult() {
   const file = state.results.files[state.results.next];
   downloadFile(file);
-  setStatus(`Downloading ${file.name}. If Safari shows an error, tap save again: the photo is still here.`);
+  setStatus(`Downloading ${file.name}.${savesOnTap ? ' If Safari shows an error, tap save again: the photo is still here.' : ''}`);
   resultSaved();
 }
 
@@ -966,6 +1088,7 @@ function setRunning(running) {
   els.cancel.hidden = !running;
   els.cancel.disabled = false;
   els.saveMode.disabled = running;
+  els.overwrite.disabled = running;
   els.chooseFolder.disabled = running;
   els.format.disabled = running;
   els.quality.disabled = running;
@@ -981,12 +1104,16 @@ async function processAll({ resume = false } = {}) {
   if (!resume && (redoesUnsaved || state.job) && !window.confirm('The last result is not saved yet. Process again and discard it?')) return;
   /** Finished files the user has yet to save, offered again next to the new ones. */
   const kept = !resume && !redoesUnsaved && !state.job && state.results?.unsaved ? state.results.files.slice(state.results.next) : [];
+  const keptUploads = kept.length ? state.results.uploads : [];
   let target;
+  els.process.disabled = true; // connecting to Safe Place takes a moment
   try {
     target = await openTarget();
   } catch (e) {
     setStatus(`Cannot save: ${errorText(e)}`, true);
     return;
+  } finally {
+    updateQueueUi();
   }
   if (!target) return;
 
@@ -1034,9 +1161,9 @@ async function processAll({ resume = false } = {}) {
     }
     let before = 0;
     if (resume) {
-      before = await target.addStored();
+      before = (await target.addStored?.()) ?? 0;
     } else {
-      if (kept.length) await target.keepStored();
+      if (kept.length) await target.keepStored?.();
       else await dropStoredResults();
       if (isIOS) await dropJob();
       if (inSections) {
@@ -1085,11 +1212,11 @@ async function processAll({ resume = false } = {}) {
           if (result.resized) notes.add("some photos were downscaled to fit this device's limits");
         }
         setItemStatus(item, 'saving');
-        const name = await target.save(outputName(item.file.name, result.blob.type), result.blob, result.crc);
+        const { name, kept: waits } = await target.save(outputName(item.file.name, result.blob.type), result.blob, result.crc);
         item.savedKey = savedKeys.get(item);
         item.savedName = name;
-        setItemStatus(item, target.savesOnTap ? 'ready' : 'saved', name);
-        saved++;
+        setItemStatus(item, waits ? 'ready' : 'saved', name);
+        if (target.savesOnTap || !waits) saved++;
         if (aiInfo && state.feedbackOn) addRating(item, { modelVersion: aiInfo.version, backend: aiInfo.backend, mode: ai.mode, scale: ai.scale });
         if (result.blob.type !== options.type) {
           notes.add(`this browser cannot encode ${extensionFor(options.type).toUpperCase()}, so it saved ${extensionFor(result.blob.type).toUpperCase()}`);
@@ -1115,19 +1242,23 @@ async function processAll({ resume = false } = {}) {
 
     await target.finish();
     const seconds = ((performance.now() - startedAt) / 1000).toFixed(1);
-    if (target.savesOnTap) state.ai.release();
+    if (savesOnTap) state.ai.release();
     const parts = target.savesOnTap
       ? [`Finished ${saved} of ${items.length} in ${seconds} s${before ? `, plus ${before} from before` : ''}${target.files.length ? '. Ready to save' : ''}`]
       : [`${target.report(`${saved} of ${items.length}`)} in ${seconds} s`];
-    setResults([...kept, ...(target.files ?? [])]);
+    const failedUploads = target instanceof SafePlaceTarget ? target.waiting : 0;
+    setResults([...kept, ...(target.files ?? [])], false, failedUploads ? [...keptUploads, target] : keptUploads);
+    if (failedUploads) parts.push(`${failedUploads} could not be uploaded (${target.problem || 'cut off'}) and ${failedUploads === 1 ? 'is' : 'are'} kept here`);
     if (inSections) await dropJob();
     if (cancelled) parts.push(`${cancelled} cancelled`);
     parts.push(...notes);
-    setStatus(`${parts.join('; ')}.`);
+    setStatus(`${parts.join('; ')}.`, failedUploads > 0);
+    // On phones only the message stays, as after sharing: the photos are known to be saved.
+    if (target instanceof SafePlaceTarget && saved && !state.results) els.actionBar.classList.add('saved');
     els.showFailed.hidden = failed === 0;
     els.showFailed.textContent = `${failed} failed: show why`;
   } catch (e) {
-    setResults(kept);
+    setResults(kept, false, keptUploads);
     setStatus(`Processing stopped: ${errorText(e)}`, true);
   } finally {
     endRecord();
@@ -1424,7 +1555,20 @@ els.compare.addEventListener('keydown', (event) => {
 els.compare.addEventListener('keyup', () => setBypass(false));
 els.compare.addEventListener('blur', () => setBypass(false));
 
-els.saveMode.addEventListener('change', updateFolderUi);
+els.saveMode.addEventListener('change', () => {
+  writePref(SAVE_MODE_KEY, els.saveMode.value);
+  updateFolderUi();
+});
+els.overwrite.addEventListener('change', () => writePref(OVERWRITE_KEY, els.overwrite.checked ? null : 'off'));
+els.openGallery.addEventListener('click', () => withSafePlace(showGallery));
+els.sync.addEventListener('click', () => withSafePlace(syncSettings));
+els.retryUpload.addEventListener('click', () => withSafePlace(retryUpload));
+// Back from signing in on Safe Place in another tab.
+window.addEventListener('focus', async () => {
+  if (!els.signinDialog.open || !(await isSignedIn().catch(() => false))) return;
+  els.signinDialog.close();
+  setStatus('Signed in to Safe Place.');
+});
 els.aiOverlapFix.addEventListener('click', () => {
   resetSlider($(AI_OVERLAPS[aiChoice()].slider));
   slidersChanged();
@@ -1448,7 +1592,10 @@ els.frameText.addEventListener('input', (event) => {
     const box = $(id.replace('text-', 'show-'));
     if (box) box.checked = true;
   }
-  if (id === 'text-author') writePref(AUTHOR_KEY, value);
+  if (id === 'text-author') {
+    writePref(AUTHOR_KEY, value);
+    writePref(AUTHOR_TIME_KEY, String(Date.now()));
+  }
   updateFrame();
 });
 els.aiTry.addEventListener('click', () => tryAi());
@@ -1587,8 +1734,10 @@ els.preview.addEventListener('webglcontextrestored', () => {
 if (!canPickFolder) {
   els.saveMode.querySelector('option[value="folder"]').remove();
   els.saveMode.value = 'zip';
-  $('save-row').hidden = true; // nothing left to choose
 }
+const savedMode = readPref(SAVE_MODE_KEY);
+if ([...els.saveMode.options].some((option) => option.value === savedMode)) els.saveMode.value = savedMode;
+els.overwrite.checked = readPref(OVERWRITE_KEY) !== 'off';
 if (!document.createElement('canvas').toDataURL('image/webp').startsWith('data:image/webp')) {
   els.format.querySelector('option[value="image/webp"]').remove(); // it would save PNG instead
 }
