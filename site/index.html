@@ -19,7 +19,7 @@
   <!-- On phones with photos, a bar like a photo editor's: the buttons marked phone-edit show instead of the title. -->
   <header>
     <h1>Photo Finer</h1>
-    <p class="tagline">Runs in your browser. Photos stay on your device unless you save them to Safe Place.</p>
+    <p class="tagline">Your private photo lab</p>
     <button id="close-photos" type="button" class="round phone-edit" aria-label="Close the photos" title="Close the photos"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     <button id="photo-count" type="button" class="photo-count phone-edit" aria-haspopup="dialog"></button>
     <!-- Wide screens only: undo, compare and zoom, see arrange in app.js. -->
@@ -73,6 +73,7 @@
         <div id="results" class="results" hidden>
           <button id="save-result" type="button" class="button primary">Save photo</button>
           <button id="share" type="button" class="button" hidden>Share photo</button>
+          <button id="view-saved" type="button" class="button" hidden>View saved photos</button>
           <button id="download-result" type="button" class="link" hidden>Download instead</button>
           <button id="upload-result" type="button" class="link" hidden>Send to Safe Place</button>
           <button id="discard-result" type="button" class="link" hidden>Discard</button>

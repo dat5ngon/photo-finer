@@ -65,6 +65,15 @@ export async function pickOutputFolder() {
   return dir;
 }
 
+/**
+ * Opens the browser's file window in that folder, as a page cannot open the folder itself. Resolves with the photo
+ * the user picks. Call from a click handler; throws AbortError when the user closes the window.
+ */
+export async function pickSavedPhoto(dir) {
+  const [handle] = await globalThis.showOpenFilePicker({ startIn: dir, types: [{ description: 'Photos', accept: { 'image/*': ['.jpg', '.png', '.webp'] } }] });
+  return handle.getFile();
+}
+
 /** Call from a click handler: the permission prompt needs a user gesture. */
 export async function ensureWriteAccess(dir) {
   if (typeof dir.queryPermission !== 'function') return true;

@@ -41,6 +41,7 @@ import {
   loadOutputFolder,
   outputName,
   pickOutputFolder,
+  pickSavedPhoto,
   restoreResults,
   SafePlaceTarget,
   shareFile,
@@ -153,6 +154,7 @@ const els = {
   results: $('results'),
   saveResult: $('save-result'),
   share: $('share'),
+  viewSaved: $('view-saved'),
   downloadResult: $('download-result'),
   discardResult: $('discard-result'),
   retryUpload: $('retry-upload'),
@@ -226,6 +228,8 @@ const state = {
   cropping: false,
   /** Photos of the last run for the share menu: { photos, groups, next, complete }, see setShare. */
   share: null,
+  /** The folder the last run saved to. */
+  savedDir: null,
   /** Border thickness the user chose, for each kind of frame. */
   thickness: {},
   /** The slider that the ruler moves, on phones. */
@@ -1552,7 +1556,8 @@ function setResults(files, restored = false, uploads = []) {
 
 function updateResults() {
   const { results } = state;
-  els.results.hidden = !results && !state.share;
+  els.results.hidden = !results && !state.share && !state.savedDir;
+  els.viewSaved.hidden = !state.savedDir;
   els.results.classList.toggle('done', !results?.unsaved);
   updateProcessButton();
   updateSheet();
@@ -1590,6 +1595,17 @@ function updateShare() {
   if (total === 1) els.share.textContent = 'Share photo';
   else if (photos.length === total) els.share.textContent = `Share ${total} photos`;
   else els.share.textContent = `Share ${photos.length > 1 ? `photos ${from} to ${to}` : `photo ${from}`} of ${total}`;
+}
+
+async function viewSaved() {
+  try {
+    const file = await pickSavedPhoto(state.savedDir);
+    const url = URL.createObjectURL(file);
+    if (!window.open(url)) setStatus('The browser blocked the new tab. Allow pop-ups for this page, then try again.', true);
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  } catch (e) {
+    if (e?.name !== 'AbortError') setStatus(`Cannot open the folder: ${errorText(e)}`, true);
+  }
 }
 
 /** Must call sharePhotos() straight from the tap. */
@@ -1825,6 +1841,7 @@ async function processAll({ resume = false } = {}) {
 
   const pile = canSharePhotos([{ name: 'photo.jpg', type: options.type }]) ? new SharePile() : null;
   els.showFailed.hidden = true;
+  state.savedDir = null;
   setShare([]);
   setResults(null);
   setJob(null);
@@ -1947,6 +1964,7 @@ async function processAll({ resume = false } = {}) {
     else parts.push(`${target.report(`${saved} of ${items.length}`)} in ${seconds} s`);
     const failedUploads = target instanceof SafePlaceTarget ? target.waiting : 0;
     setResults([...kept, ...(target.files ?? [])], false, failedUploads ? [...keptUploads, target] : keptUploads);
+    if (target instanceof FolderTarget && saved) state.savedDir = state.outputDir;
     const finished = target.entries ?? pile?.photos ?? [];
     // Sharing only some of the finished photos would look like all of them.
     const allThere = finished.length >= items.length - failed - cancelled;
@@ -2528,6 +2546,7 @@ document.addEventListener('visibilitychange', () => {
 });
 els.saveResult.addEventListener('click', saveResult);
 els.share.addEventListener('click', shareResult);
+els.viewSaved.addEventListener('click', viewSaved);
 els.downloadResult.addEventListener('click', downloadResult);
 els.discardResult.addEventListener('click', discardResult);
 els.showFailed.addEventListener('click', () => {
