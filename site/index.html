@@ -89,6 +89,12 @@
             <option value="white">White</option>
             <option value="black">Black</option>
             <option value="instant">Instant photo</option>
+            <optgroup label="With camera details">
+              <option value="info-white">Info bar, white</option>
+              <option value="info-black">Info bar, black</option>
+              <option value="museum">Museum card</option>
+              <option value="film">Film</option>
+            </optgroup>
           </select>
           <select id="frame-width" aria-label="Frame width" hidden>
             <option value="thin">Thin</option>
@@ -96,6 +102,7 @@
             <option value="wide">Wide</option>
           </select>
         </div>
+        <p id="frame-note" class="hint" hidden>This photo has no camera details. You can type them under Text on the frame.</p>
         <details id="frame-text" class="advanced" hidden>
           <summary>Text on the frame</summary>
           <div class="row text-row">

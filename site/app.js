@@ -3,7 +3,7 @@ import { decode, decodeError, fitWithin, isHeic } from './lib/process.js';
 import { autoParams, withoutDetail } from './lib/auto.js';
 import { captionLines } from './lib/caption.js';
 import { readExif } from './lib/exif.js';
-import { hasWidths } from './lib/frame.js';
+import { detailsLayout, hasWidths } from './lib/frame.js';
 import { readPref, writePref } from './lib/prefs.js';
 import { isSignedIn, loadSettings, saveSettings } from './lib/safe-place.js';
 import { findStyle, loadStyles, MAX_STYLES, putStyle, sameParams, storeStyles } from './lib/styles.js';
@@ -56,6 +56,8 @@ const SAVE_MODE_KEY = 'save-mode';
 const OVERWRITE_KEY = 'overwrite';
 /** Frame texts that can come from the photo itself. */
 const PHOTO_TEXTS = ['author', 'camera', 'lens', 'settings', 'date'];
+/** The ones a frame for camera details turns on by itself. */
+const CAMERA_TEXTS = ['camera', 'lens', 'settings', 'date'];
 const DOUBLE_TAP_MS = 300;
 const DOUBLE_TAP_PX = 30;
 const PAN_STEP = 80;
@@ -394,15 +396,34 @@ function frameSettings() {
 
 /** The frame for one photo, with its title and camera details filled in. */
 function frameFor(frame, title, exif) {
-  return frame && { kind: frame.kind, width: frame.width, lines: captionLines(frame.text, title, exif ?? {}) };
+  return frame && { kind: frame.kind, width: frame.width, lines: captionLines(frame.text, title, exif ?? {}, detailsLayout(frame.kind)) };
 }
 
 function selectedFrame() {
   return frameFor(frameSettings(), state.selected?.title ?? '', state.selected?.exif);
 }
 
+/** Ticks the camera details for a frame made for them, and takes back what it ticked for any other frame. */
+function tickDetails() {
+  const boxes = CAMERA_TEXTS.map((key) => $(`show-${key}`));
+  if (detailsLayout(els.frame.value)) {
+    if (boxes.some((box) => box.checked)) return;
+    for (const box of boxes) box.checked = true;
+    state.detailsTicked = true;
+  } else if (state.detailsTicked) {
+    for (const box of boxes) box.checked = false;
+    state.detailsTicked = false;
+  }
+}
+
+/** Says why a frame for camera details shows none. */
+function updateFrameNote() {
+  $('frame-note').hidden = !detailsLayout(els.frame.value) || !state.selected?.exif || selectedFrame().lines.length > 0;
+}
+
 function updateFrame() {
   const on = els.frame.value !== 'none';
+  updateFrameNote();
   els.frameWidth.hidden = !hasWidths(els.frame.value);
   els.frameText.hidden = !on;
   if (state.renderer?.source && !state.zoom) {
@@ -414,6 +435,7 @@ function updateFrame() {
 /** Shows the selected photo's title, and what the empty fields take from the photo. */
 function updateFrameTexts() {
   const { selected } = state;
+  updateFrameNote();
   els.textTitle.disabled = !selected;
   els.textTitle.value = selected?.title ?? '';
   for (const key of PHOTO_TEXTS) $(`text-${key}`).placeholder = selected?.exif ? (selected.exif[key] ?? 'Not in this photo') : '';
@@ -1529,6 +1551,7 @@ els.reset.addEventListener('click', () => {
   state.auto = false;
   state.lastStyle = '';
   els.frame.value = 'none';
+  tickDetails();
   updateFrame();
   showParams(DEFAULT_PARAMS);
 });
@@ -1578,9 +1601,11 @@ els.deleteStyle.addEventListener('click', deleteStyle);
 els.styleName.addEventListener('input', updateStyleHint);
 els.styleForm.addEventListener('submit', saveStyle);
 els.styleCancel.addEventListener('click', () => els.styleDialog.close());
+els.frame.addEventListener('change', tickDetails);
 for (const control of [els.frame, els.frameWidth]) control.addEventListener('change', updateFrame);
 els.frameText.addEventListener('input', (event) => {
   const { id, value } = event.target;
+  state.detailsTicked = false; // the user's own choice from here on
   if (event.target === els.textTitle && state.selected) state.selected.title = value;
   // Typing a text means it should show.
   if (id !== 'text-title' && id.startsWith('text-') && value) {

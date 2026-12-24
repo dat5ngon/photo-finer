@@ -82,3 +82,15 @@ test('builds caption lines from typed text and the photo', () => {
   assert.deepEqual(lines({ author: '', date: '2025' }), ['Exif Name', '2025']);
   assert.deepEqual(captionLines({ ...none, camera: '', lens: '' }, '', {}), []);
 });
+
+test('lays camera details out in columns or as a card', () => {
+  const text = { location: '', author: null, camera: '', lens: '', settings: '', date: '' };
+  const exif = { camera: 'iPhone SE', lens: 'iPhone SE back camera', settings: '28 mm', date: 'Dec 3, 2026' };
+  const lines = (layout, title = '', from = exif) => captionLines(text, title, from, layout).map((l) => `${l.right ? '>' : ''}${l.title ? '#' : ''}${l.text}`);
+  assert.deepEqual(lines('split'), ['#iPhone SE', 'Back camera', '>#28 mm', '>Dec 3, 2026']);
+  assert.deepEqual(lines('split', 'Dawn'), ['#Dawn', 'iPhone SE  \u00b7  Back camera', '>#28 mm', '>Dec 3, 2026']);
+  assert.deepEqual(lines('split', '', { settings: 'f/2' }), ['>#f/2']);
+  assert.deepEqual(lines('left'), ['#iPhone SE', 'Back camera', '28 mm  \u00b7  Dec 3, 2026']);
+  assert.deepEqual(lines('left', '', { date: '2026' }), ['#2026']);
+  assert.deepEqual(lines('left', '', {}), []);
+});

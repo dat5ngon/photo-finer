@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { MAX_AREA_GROWTH, MAX_EDGE_GROWTH, placeInFrame } from '../site/lib/frame.js';
+import { hasWidths, MAX_AREA_GROWTH, MAX_EDGE_GROWTH, placeInFrame } from '../site/lib/frame.js';
 
 test('without a frame the photo fills the canvas', () => {
   for (const frame of [null, undefined, { kind: 'none', width: 'wide' }]) {
@@ -21,9 +21,17 @@ test('makes room for text at the bottom', () => {
   assert.equal(placeInFrame(400, 300, { kind: 'black', width: 'thin', lines: [] }).band, 7);
 });
 
+test('an info bar needs details, and leaves the other edges of the photo alone', () => {
+  const lines = [{ text: 'X100', title: true }];
+  const bar = placeInFrame(400, 300, { kind: 'info-white', width: 'medium', lines });
+  assert.deepEqual([bar.x, bar.y, bar.width, bar.height, bar.band], [0, 0, 400, 336, 36]);
+  assert.equal(placeInFrame(400, 300, { kind: 'info-white', width: 'medium', lines: [] }).height, 300);
+  assert.deepEqual(['white', 'instant', 'info-white', 'none'].map(hasWidths), [true, false, false, false]);
+});
+
 test('every frame stays within the growth limits', () => {
   for (const [w, h] of [[3464, 3464], [4032, 3024], [3024, 4032], [9000, 1000], [1, 1]]) {
-    for (const kind of ['white', 'black', 'instant']) {
+    for (const kind of ['white', 'black', 'instant', 'info-white', 'info-black', 'museum', 'film']) {
       for (const width of ['thin', 'medium', 'wide']) {
         for (const lines of [[], [{ text: 'Dawn', title: true }]]) {
           const p = placeInFrame(w, h, { kind, width, lines });
