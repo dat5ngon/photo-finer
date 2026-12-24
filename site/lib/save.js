@@ -67,7 +67,11 @@ export class FolderTarget {
 
   constructor(dir) {
     this.#dir = dir;
-    this.label = `folder "${dir.name}"`;
+  }
+
+  /** For the status line; `count` is like "2 of 3". */
+  report(count) {
+    return `Saved ${count} to folder "${this.#dir.name}"`;
   }
 
   /** Writes are serialized so two results with the same name cannot both claim it. */
@@ -163,7 +167,12 @@ export class ZipTarget {
 
   constructor(baseName) {
     this.#baseName = baseName;
-    this.label = 'ZIP download';
+  }
+
+  /** For the status line, after finish(); `count` is like "2 of 3". */
+  report(count) {
+    const zips = this.#partsSaved;
+    return `Downloaded ${count}${zips > 1 ? ` as ${zips} ZIPs` : zips ? ' as a ZIP' : ''}`;
   }
 
   async save(name, blob, crc) {

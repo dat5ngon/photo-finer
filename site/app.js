@@ -790,7 +790,7 @@ async function openTarget() {
   if (els.saveMode.value !== 'folder') return new ZipTarget(ZIP_NAME);
   if (!state.outputDir && !(await chooseFolder())) return null;
   if (!(await ensureWriteAccess(state.outputDir))) {
-    setStatus('No permission to save in that folder. Choose it again or save as ZIP.', true);
+    setStatus('No permission to save in that folder. Choose it again or save to Downloads.', true);
     return null;
   }
   return new FolderTarget(state.outputDir);
@@ -1118,7 +1118,7 @@ async function processAll({ resume = false } = {}) {
     if (target.savesOnTap) state.ai.release();
     const parts = target.savesOnTap
       ? [`Finished ${saved} of ${items.length} in ${seconds} s${before ? `, plus ${before} from before` : ''}${target.files.length ? '. Ready to save' : ''}`]
-      : [`Saved ${saved} of ${items.length} to ${target.label} in ${seconds} s`];
+      : [`${target.report(`${saved} of ${items.length}`)} in ${seconds} s`];
     setResults([...kept, ...(target.files ?? [])]);
     if (inSections) await dropJob();
     if (cancelled) parts.push(`${cancelled} cancelled`);
@@ -1587,6 +1587,7 @@ els.preview.addEventListener('webglcontextrestored', () => {
 if (!canPickFolder) {
   els.saveMode.querySelector('option[value="folder"]').remove();
   els.saveMode.value = 'zip';
+  $('save-row').hidden = true; // nothing left to choose
 }
 if (!document.createElement('canvas').toDataURL('image/webp').startsWith('data:image/webp')) {
   els.format.querySelector('option[value="image/webp"]').remove(); // it would save PNG instead
