@@ -6,6 +6,9 @@ import { MAX_AREA_GROWTH, MAX_EDGE_GROWTH } from './frame.js';
 // iOS Safari refuses canvases above about 16.7 MP; used only as a retry when a full-size render fails.
 const SAFE_CANVAS_AREA = 16_777_216;
 
+// iOS resets graphics when memory runs short; they come back a moment later.
+const RESET_WAITS_MS = [300, 1000];
+
 export function fitWithin(width, height, maxWidth, maxHeight) {
   const scale = Math.min(1, maxWidth / width, maxHeight / height);
   return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
@@ -35,10 +38,26 @@ function frameOf({ output, frame }) {
   return output === 'bitmap' ? null : (frame ?? null);
 }
 
+/** Starts again on a new canvas when the graphics were reset before drawing began. */
+async function startRenderer(makeCanvas) {
+  for (let i = 0; ; i++) {
+    const canvas = makeCanvas();
+    let problem;
+    try {
+      const renderer = new Renderer(canvas, { preserveDrawingBuffer: true });
+      if (!renderer.gl.isContextLost()) return { canvas, renderer };
+    } catch (e) {
+      problem = e;
+    }
+    if (problem && !canvas.getContext('webgl2')?.isContextLost()) throw problem;
+    if (i === RESET_WAITS_MS.length) throw new Error('graphics memory ran out. Close other tabs or apps, then try again');
+    await new Promise((resolve) => setTimeout(resolve, RESET_WAITS_MS[i]));
+  }
+}
+
 /** Returns null when the GPU or canvas cannot hold this size, so the caller can retry smaller. */
 async function attempt(file, params, options, makeCanvas, maxArea) {
-  const canvas = makeCanvas();
-  const renderer = new Renderer(canvas, { preserveDrawingBuffer: true });
+  const { canvas, renderer } = await startRenderer(makeCanvas);
   const frame = frameOf(options);
   let values = params;
   // Measured before any reduction, so the values match the ones shown for this photo.
