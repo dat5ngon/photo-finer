@@ -137,16 +137,16 @@ export async function dropStoredResults() {
   if (savesOnTap) await withStore('readwrite', (store) => store.delete(keysFrom(RESULT_PREFIX))).catch(() => {});
 }
 
-/** Files from a run that ended in a page reload before they were saved, as ZipTarget.files; empty if none. */
+/** Files from a run that ended in a page reload before they were saved, with their photos: a ZipTarget, or null if none. */
 export async function restoreResults(baseName) {
-  if (!savesOnTap) return [];
+  if (!savesOnTap) return null;
   try {
     const target = new ZipTarget(baseName);
     await target.addStored();
     await target.finish();
-    return target.files;
+    return target.files.length ? target : null;
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -185,8 +185,8 @@ export function downloadFile(file) {
  */
 export class ZipTarget {
   files = [];
-  /** With keep: each result as { name, data, type }. */
-  entries = [];
+  /** With keep: each result as { name, data, type }; otherwise null. */
+  entries;
   #baseName;
   #zip = new ZipBuilder();
   #names = new Set();
@@ -197,6 +197,7 @@ export class ZipTarget {
   constructor(baseName, keep = savesOnTap) {
     this.#baseName = baseName;
     this.savesOnTap = keep;
+    this.entries = keep ? [] : null;
   }
 
   /** For the status line, after finish(); `count` is like "2 of 3". */

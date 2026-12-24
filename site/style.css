@@ -412,7 +412,7 @@ progress { width: 100%; }
   .tabs button { min-height: 52px; font-size: 0.6875rem; }
 
   /* The sliders themselves: the dials and rulers drive them. */
-  [data-section="adjust"] .control, #reset-hint, #straighten, #ai-strength { display: none; }
+  [data-section="adjust"] .control, #reset-hint, #straighten, #ai-strength, #frame-width { display: none; }
   .dials { display: flex; justify-content: space-between; gap: 0.25rem; padding: 3px 0; }
   .dial { display: grid; place-items: center; width: 50px; height: 50px; flex: 0 1 auto; padding: 0; border: 2px solid var(--border); border-radius: 50%; background: var(--bg); color: var(--text); font: inherit; font-size: 0.875rem; font-weight: 600; font-variant-numeric: tabular-nums; }
   .dial[aria-pressed="true"] { border-color: var(--accent); color: var(--accent-strong); }
@@ -455,7 +455,7 @@ progress { width: 100%; }
   #crop-tools #crop-reset { right: 0; bottom: 36px; }
   #crop-reset:disabled { visibility: hidden; }
 
-  [data-section="frame"] .row:has(#frame) :is(label, #frame), [data-section="frame"] .row:has(#frame-width[hidden]), #frame-text { display: none; }
+  [data-section="frame"] .row:has(#frame), #frame-text { display: none; }
 
   /* Only a message over the photo, unless there is a run or a result to deal with. */
   .action-bar { order: 1; border: 0; border-top: 1px solid var(--border); flex-flow: row wrap; justify-content: center; gap: 0.25rem 0.75rem; padding: 0.5rem 1rem 0.75rem; }
@@ -463,11 +463,12 @@ progress { width: 100%; }
   .action-bar .row:not(:has(#cancel:not([hidden]))), .has-photos #undo-clear { display: none; }
   #process { display: none; }
   .results { display: contents; }
-  .results .button { flex: 1 0 100%; width: 100%; min-height: 50px; border-radius: 25px; font-size: 1rem; font-weight: 600; }
+  .results .button, .results.done .button { flex: 1 0 100%; width: 100%; min-height: 50px; border-radius: 25px; font-size: 1rem; font-weight: 600; }
   .action-bar .link { flex: 0 1 auto; font-size: 0.875rem; text-decoration: none; font-weight: 600; }
   .finishing .action-bar:has(#cancel[hidden]) #edit-more { display: block; }
   .has-photos:not(.finishing) .action-bar:not(:has(#resume:not([hidden]))) { padding: 0; border: 0; }
-  .has-photos:not(.finishing) .action-bar:not(:has(#resume:not([hidden]))) > :not(.status) { display: none; }
+  .has-photos:not(.finishing) .action-bar:not(:has(#resume:not([hidden]))) > :not(.status, .sharing .results) { display: none; }
+  .has-photos.sharing #share { flex: 0 1 auto; width: auto; min-height: 44px; margin-block: 0.25rem; padding-inline: 1.5rem; border-radius: 22px; }
   .has-photos:not(.finishing) .status { position: fixed; z-index: 2; top: 60px; left: 50%; width: max-content; max-width: calc(100vw - 1.5rem); min-height: 0; padding: 0.5rem 0.9rem; border-radius: 18px; background: var(--text); color: var(--panel); transform: translateX(-50%); overflow-wrap: anywhere; }
   .has-photos:not(.finishing) .status:not(.fresh) { display: none; }
   .has-photos:not(.finishing) .status.error { background: var(--danger); }

@@ -1,11 +1,11 @@
 import { Renderer, DEFAULT_PARAMS } from './gl/renderer.js';
-import { decode, decodeError, fitWithin, isHeic } from './lib/process.js';
+import { decode, decodeError, fitWithin, isHeic, SAFE_CANVAS_AREA } from './lib/process.js';
 import { autoParams, withoutDetail } from './lib/auto.js';
 import { captionLines } from './lib/caption.js';
 import { fitShape, isPlain, NO_EDIT, planEdit, shapeRatio, tidyCrop, turnEdit } from './lib/crop.js';
 import { CropBox } from './lib/crop-box.js';
 import { readExif } from './lib/exif.js';
-import { detailsLayout, hasWidths, placeInFrame } from './lib/frame.js';
+import { detailsLayout, frameGrowth, frameWidth, placeInFrame } from './lib/frame.js';
 import { EditHistory } from './lib/history.js';
 import { readPref, writePref } from './lib/prefs.js';
 import { isSignedIn, loadSettings, saveSettings } from './lib/safe-place.js';
@@ -17,6 +17,7 @@ import { crashSuspect, describeStop, dropJob, endRecord, enhanceInSections, fini
 import { Ruler } from './lib/ruler.js';
 import { createRunner } from './lib/runner.js';
 import { isIOS, isMobile, savesOnTap } from './lib/device.js';
+import { canSharePhotos, shareGroups, SharePile, sharePhotos } from './lib/share.js';
 import { initFeedback, sendRating } from './lib/feedback.js';
 import {
   AI_MODES,
@@ -151,6 +152,7 @@ const els = {
   discardRun: $('discard-run'),
   results: $('results'),
   saveResult: $('save-result'),
+  share: $('share'),
   downloadResult: $('download-result'),
   discardResult: $('discard-result'),
   retryUpload: $('retry-upload'),
@@ -168,6 +170,7 @@ const els = {
   styleCancel: $('style-cancel'),
   frame: $('frame'),
   frameWidth: $('frame-width'),
+  thickness: $('thickness'),
   frameText: $('frame-text'),
   textTitle: $('text-title'),
   textLocation: $('text-location'),
@@ -220,6 +223,10 @@ const state = {
   previewChain: Promise.resolve(),
   history: new EditHistory(),
   cropping: false,
+  /** Photos of the last run for the share menu: { photos, groups, next, complete }, see setShare. */
+  share: null,
+  /** Border thickness the user chose, for each kind of frame. */
+  thickness: {},
   /** The slider that the ruler moves, on phones. */
   dial: 'exposure',
   /** Values that a second tap on a dial brings back. */
@@ -329,6 +336,7 @@ function resetSlider(slider) {
 const ruler = new Ruler($('ruler'));
 const straightenRuler = new Ruler($('straighten-ruler'));
 const strengthRuler = new Ruler($('strength-ruler'));
+const thicknessRuler = new Ruler($('thickness-ruler'));
 
 /** A slider's value as a share of its full range, the way photo editors on phones show it. */
 function dialValue(slider) {
@@ -525,7 +533,7 @@ function drawFrameTiles(photo) {
   for (const button of els.frameTiles.children) {
     const { kind } = button.dataset;
     // A line of text, so frames for camera details get their band.
-    const place = placeInFrame(width, height, { kind, width: 'medium', lines: detailsLayout(kind) ? ['x'] : [] });
+    const place = placeInFrame(width, height, { kind, width: state.thickness[kind], lines: detailsLayout(kind) ? ['x'] : [] });
     const tile = button.querySelector('canvas');
     tile.width = place.width;
     tile.height = place.height;
@@ -622,11 +630,16 @@ function deleteStyle() {
 }
 
 /** The chosen frame and what to write on it, or null. The same for all photos; see frameFor. */
+/** The current frame's thickness in percent, 0 for a frame without a border. */
+function chosenWidth() {
+  return frameWidth(els.frame.value, state.thickness[els.frame.value]);
+}
+
 function frameSettings() {
   if (els.frame.value === 'none') return null;
   const text = { location: els.textLocation.value };
   for (const key of PHOTO_TEXTS) text[key] = $(`show-${key}`).checked ? $(`text-${key}`).value : null;
-  return { kind: els.frame.value, width: els.frameWidth.value, text };
+  return { kind: els.frame.value, width: chosenWidth(), text };
 }
 
 /** The frame for one photo, with its title and camera details filled in. */
@@ -654,7 +667,13 @@ function tickDetails() {
 /** Keeps the frame for the next visit, without typed texts: those belong to the photos of this one. */
 function rememberFrame() {
   const shown = PHOTO_TEXTS.filter((key) => $(`show-${key}`).checked);
-  writePref(FRAME_KEY, JSON.stringify({ kind: els.frame.value, width: els.frameWidth.value, shown, ticked: Boolean(state.detailsTicked) }));
+  writePref(FRAME_KEY, JSON.stringify({ kind: els.frame.value, width: chosenWidth(), shown, ticked: Boolean(state.detailsTicked) }));
+}
+
+/** Keeps to the slider's limits, as stored values can be anything. */
+function setThickness(kind, width) {
+  els.frameWidth.value = String(frameWidth(kind, width));
+  if (frameWidth(kind)) state.thickness[kind] = Number(els.frameWidth.value);
 }
 
 function restoreFrame() {
@@ -667,7 +686,7 @@ function restoreFrame() {
   const has = (select, value) => [...select.options].some((option) => option.value === value);
   if (!saved || !has(els.frame, saved.kind)) return;
   els.frame.value = saved.kind;
-  if (has(els.frameWidth, saved.width)) els.frameWidth.value = saved.width;
+  setThickness(saved.kind, saved.width);
   for (const key of PHOTO_TEXTS) $(`show-${key}`).checked = Boolean(saved.shown?.includes?.(key));
   state.detailsTicked = saved.ticked === true;
 }
@@ -680,7 +699,11 @@ function updateFrameNote() {
 function updateFrame() {
   const on = els.frame.value !== 'none';
   updateFrameNote();
-  els.frameWidth.hidden = !hasWidths(els.frame.value);
+  const width = chosenWidth();
+  els.thickness.hidden = !width;
+  if (width) els.frameWidth.value = String(width);
+  outputFor('frame-width').textContent = `${width}%`;
+  thicknessRuler.show();
   els.frameText.hidden = !on;
   els.editText.hidden = !on;
   for (const tile of els.frameTiles.children) tile.setAttribute('aria-pressed', String(tile.dataset.kind === els.frame.value));
@@ -797,7 +820,7 @@ function takeSnapshot() {
   const settings = {
     params: state.auto ? null : state.params,
     lastStyle: state.lastStyle,
-    frame: { kind: els.frame.value, width: els.frameWidth.value, shown, texts, ticked: Boolean(state.detailsTicked) },
+    frame: { kind: els.frame.value, width: chosenWidth(), shown, texts, ticked: Boolean(state.detailsTicked) },
     ai: { choice: aiChoice(), level: els.aiLevel.value, scale: els.aiScale.value, strength: els.aiStrength.value },
   };
   return { settings: JSON.stringify(settings), photos: new Map(state.items.map((item) => [item, JSON.stringify({ edit: item.edit, title: item.title })])) };
@@ -844,7 +867,7 @@ function applySnapshot({ settings, photos }) {
   els.aiScale.value = ai.scale;
   els.aiStrength.value = ai.strength;
   els.frame.value = frame.kind;
-  els.frameWidth.value = frame.width;
+  setThickness(frame.kind, frame.width);
   for (const [key, on] of Object.entries(frame.shown)) $(`show-${key}`).checked = on;
   for (const [key, text] of Object.entries(frame.texts)) $(`text-${key}`).value = text;
   state.detailsTicked = frame.ticked;
@@ -925,6 +948,7 @@ function refreshSaved(dragging = false) {
     else setItemStatus(item, 'changed', 'settings changed since it was saved');
   }
   updateProcessButton();
+  updateSheet();
 }
 
 /** Photos without a finished result for the current settings: what Process runs. */
@@ -939,7 +963,7 @@ function updateProcessButton() {
   const allNew = todo.length < n && todo.every((item) => item.status === 'queued');
   els.process.textContent = !n ? 'Process photos' : todo.length ? `Process ${plural(todo.length, allNew ? 'new photo' : 'photo')}` : 'Process again';
   els.process.classList.toggle('primary', !state.results?.unsaved && (n === 0 || todo.length > 0));
-  els.done.setAttribute('aria-label', state.results && !todo.length ? 'Show the finished photo' : els.process.textContent);
+  els.done.setAttribute('aria-label', canReopenSheet() ? 'Show the finished photo' : els.process.textContent);
 }
 
 // ---- Phone screens ----
@@ -947,7 +971,10 @@ function updateProcessButton() {
 /** Phones: the bottom bar covers the tools during a run, and until its result is dealt with. */
 function updateSheet() {
   const waiting = Boolean(state.results) || !els.showFailed.hidden;
-  document.body.classList.toggle('finishing', state.items.length > 0 && (state.running || (waiting && !state.sheetClosed)));
+  const finishing = state.items.length > 0 && (state.running || (waiting && !state.sheetClosed));
+  document.body.classList.toggle('finishing', finishing);
+  // Phones: when all is saved, only the Share button shows, above the tools, until it is used or the photos change.
+  document.body.classList.toggle('sharing', !finishing && !state.sheetClosed && Boolean(state.share) && state.items.some((item) => item.status === 'saved'));
 }
 
 function closeSheet() {
@@ -955,8 +982,13 @@ function closeSheet() {
   updateSheet();
 }
 
+/** Whether the finished photos can be offered again: to save, or to share once that button is gone. */
+function canReopenSheet() {
+  return !unfinishedItems().length && Boolean(state.results || (state.share && state.sheetClosed));
+}
+
 function tapDone() {
-  if (state.results && !unfinishedItems().length) {
+  if (canReopenSheet()) {
     state.sheetClosed = false;
     updateSheet();
     return;
@@ -1507,21 +1539,68 @@ function setResults(files, restored = false, uploads = []) {
 
 function updateResults() {
   const { results } = state;
-  els.results.hidden = !results;
+  els.results.hidden = !results && !state.share;
+  els.results.classList.toggle('done', !results?.unsaved);
   updateProcessButton();
   updateSheet();
-  if (!results) return;
+  els.saveResult.hidden = !results;
+  if (!results) {
+    for (const button of [els.downloadResult, els.discardResult, els.retryUpload, els.uploadResult]) button.hidden = true;
+    return;
+  }
   const file = results.files[results.next];
   const what = file.name.endsWith('.zip') ? 'ZIP' : 'photo';
   const part = results.files.length > 1 ? ` ${results.next + 1} of ${results.files.length}` : '';
   els.saveResult.textContent = `Save ${what}${part}${results.unsaved ? (results.restored ? ' from last time' : '') : ' again'}`;
   els.saveResult.classList.toggle('primary', results.unsaved);
-  els.results.classList.toggle('done', !results.unsaved);
   results.share = canShare(file);
   els.downloadResult.hidden = !results.share;
   els.discardResult.hidden = !results.restored;
   els.retryUpload.hidden = !results.unsaved || !results.uploads.length;
   els.uploadResult.hidden = !results.unsaved || !results.entries;
+}
+
+/** @param {import('./lib/share.js').Photo[]} photos @param {boolean} complete whether they are all there is to save */
+function setShare(photos, complete = false) {
+  state.share = canSharePhotos(photos.slice(0, 1)) ? { photos, groups: shareGroups(photos), next: 0, complete } : null;
+  updateShare();
+  updateResults();
+}
+
+function updateShare() {
+  const { share } = state;
+  els.share.hidden = !share;
+  if (!share) return;
+  const { from, photos } = share.groups[share.next];
+  const total = share.photos.length;
+  const to = from + photos.length - 1;
+  if (total === 1) els.share.textContent = 'Share photo';
+  else if (photos.length === total) els.share.textContent = `Share ${total} photos`;
+  else els.share.textContent = `Share ${photos.length > 1 ? `photos ${from} to ${to}` : `photo ${from}`} of ${total}`;
+}
+
+/** Must call sharePhotos() straight from the tap. */
+async function shareResult() {
+  const { share } = state;
+  const { photos } = share.groups[share.next];
+  try {
+    await sharePhotos(photos);
+  } catch (e) {
+    if (e?.name !== 'AbortError') setStatus(`Could not open the share menu (${errorText(e)}).`, true);
+    return;
+  }
+  if (state.share !== share) return;
+  setStatus(photos.length === 1 ? `Shared ${photos[0].name}.` : `Shared ${photos.length} photos.`);
+  share.next = (share.next + 1) % share.groups.length;
+  updateShare();
+  if (share.next) return;
+  // The menu does not say what was picked. On iPhone and iPad it is also how Save works, so there it counts as saved.
+  if (isIOS && share.complete && state.results?.unsaved) {
+    state.results.next = state.results.files.length - 1;
+    resultSaved();
+    dropStoredResults();
+  }
+  if (!state.results?.unsaved) closeSheet();
 }
 
 /** Moves on to the next part, or marks the photos saved after the last one. */
@@ -1591,6 +1670,7 @@ async function uploadResult() {
 
 function discardResult() {
   dropStoredResults();
+  setShare([]);
   setResults(null);
   setStatus('Discarded.');
 }
@@ -1628,7 +1708,7 @@ async function resumeRun() {
   state.auto = Boolean(params.auto);
   if (!state.auto) showParams(params);
   els.frame.value = frame?.kind ?? 'none';
-  if (frame) els.frameWidth.value = frame.width;
+  if (frame) setThickness(frame.kind, frame.width);
   els.textLocation.value = frame?.text?.location ?? '';
   for (const key of PHOTO_TEXTS) {
     const text = frame?.text?.[key] ?? null;
@@ -1702,6 +1782,7 @@ async function processAll({ resume = false } = {}) {
   /** Finished files the user has yet to save, offered again next to the new ones. */
   const kept = !resume && !redoesUnsaved && !state.job && state.results?.unsaved ? state.results.files.slice(state.results.next) : [];
   const keptUploads = kept.length ? state.results.uploads : [];
+  const keptPhotos = (kept.length && state.share?.photos) || [];
   let target;
   els.process.disabled = true; // connecting to Safe Place takes a moment
   try {
@@ -1729,7 +1810,9 @@ async function processAll({ resume = false } = {}) {
   let failed = 0;
   let cancelled = 0;
 
+  const pile = canSharePhotos([{ name: 'photo.jpg', type: options.type }]) ? new SharePile() : null;
   els.showFailed.hidden = true;
+  setShare([]);
   setResults(null);
   setJob(null);
   if (isMobile) zoomOut(); // frees the full-size photo
@@ -1789,7 +1872,7 @@ async function processAll({ resume = false } = {}) {
         const output = { ...options, frame: frameFor(frame, titles.get(item), item.exif) };
         if (useAi) {
           const adjusted = await runner.run(
-            { file: item.file, params, options: { ...options, edit: edits.get(item), output: 'bitmap', maxPixels: aiInputLimit(ai) } },
+            { file: item.file, params, options: { ...options, edit: edits.get(item), output: 'bitmap', maxPixels: aiInputLimit(ai, frame) } },
             () => setItemStatus(item, 'working'),
           );
           setItemStatus(item, 'enhancing');
@@ -1805,7 +1888,7 @@ async function processAll({ resume = false } = {}) {
           result = inSections
             ? await enhanceInSections(state.ai, adjusted.bitmap, { ...ai, options: output }, item.jobIndex, { onProgress, onEngine, isCancelled: () => state.cancelRequested })
             : await state.ai.enhance(adjusted.bitmap, { ...ai, options: output }, onProgress);
-          if (result.resized || (isMobile && adjusted.resized)) notes.add(`some photos were reduced before AI to keep results under ${megapixels(MAX_OUTPUT_PIXELS)} MP`);
+          if (result.resized || (isMobile && adjusted.resized)) notes.add(`some photos were reduced before AI to keep results under ${megapixels(aiOutputLimit(frame))} MP`);
           else if (adjusted.resized) notes.add("some photos were downscaled to fit this device's limits");
         } else {
           result = await runner.run({ file: item.file, params, options: { ...output, edit: edits.get(item) } }, () => setItemStatus(item, 'working'));
@@ -1813,6 +1896,7 @@ async function processAll({ resume = false } = {}) {
         }
         setItemStatus(item, 'saving');
         const { name, kept: waits } = await target.save(outputName(item.file.name, result.blob.type, item.exif.camera), result.blob, result.crc);
+        if (!target.entries) await pile?.add(name, result.blob, savesOnTap).catch(() => {});
         item.savedKey = savedKeys.get(item);
         item.savedName = name;
         setItemStatus(item, waits ? 'ready' : 'saved', name);
@@ -1850,6 +1934,10 @@ async function processAll({ resume = false } = {}) {
     else parts.push(`${target.report(`${saved} of ${items.length}`)} in ${seconds} s`);
     const failedUploads = target instanceof SafePlaceTarget ? target.waiting : 0;
     setResults([...kept, ...(target.files ?? [])], false, failedUploads ? [...keptUploads, target] : keptUploads);
+    const finished = target.entries ?? pile?.photos ?? [];
+    // Sharing only some of the finished photos would look like all of them.
+    const allThere = finished.length >= items.length - failed - cancelled;
+    setShare(allThere ? [...keptPhotos, ...finished] : [], (!kept.length || keptPhotos.length > 0) && (!before || Boolean(target.entries)));
     if (failedUploads) parts.push(`${failedUploads} could not be uploaded (${target.problem || 'cut off'}) and ${failedUploads === 1 ? 'is' : 'are'} kept here`);
     if (inSections) await dropJob();
     if (cancelled) parts.push(`${cancelled} cancelled`);
@@ -1865,6 +1953,7 @@ async function processAll({ resume = false } = {}) {
     updateSheet();
   } catch (e) {
     setResults(kept, false, keptUploads);
+    setShare(keptPhotos, true);
     setStatus(`Processing stopped: ${errorText(e)}`, true);
   } finally {
     endRecord();
@@ -1947,8 +2036,15 @@ function aiSettings() {
 }
 
 /** On phones, photos are reduced before the sliders and AI run: a 24 MP photo at full size is too much for Safari. */
-function aiInputLimit(ai) {
-  return isMobile ? MAX_OUTPUT_PIXELS / ai.scale ** 2 : undefined;
+function aiInputLimit(ai, frame) {
+  return isMobile ? aiOutputLimit(frame) / ai.scale ** 2 : undefined;
+}
+
+/** On phones a thick frame leaves less of Safari's canvas for the photo. Counts with text, which some photos may not have. */
+function aiOutputLimit(frame) {
+  if (!isMobile || !frame) return MAX_OUTPUT_PIXELS;
+  const { area } = frameGrowth({ ...frame, lines: [{ text: 'x' }] });
+  return Math.min(MAX_OUTPUT_PIXELS, SAFE_CANVAS_AREA / area);
 }
 
 async function loadAi(ai) {
@@ -1982,7 +2078,7 @@ function updateAiUi() {
   els.aiAbout.textContent += ` The preview shows the sliders only; ${isMobile ? 'tap' : 'click'} a spot in it to try AI there.`;
   const notes = [];
   if (isMobile) {
-    els.aiAbout.textContent += ` On this phone, photos above ${megapixels(aiInputLimit(ai))} MP are reduced first so results stay under ${megapixels(MAX_OUTPUT_PIXELS)} MP.`;
+    els.aiAbout.textContent += ` On this phone, photos above ${megapixels(aiInputLimit(ai, frameSettings()))} MP are reduced first so results stay under ${megapixels(aiOutputLimit(frameSettings()))} MP.`;
   }
   const { info } = state.ai;
   if (info) notes.push(`Runs on ${backendLabel(info)}.`);
@@ -2031,7 +2127,7 @@ async function tryAi(at) {
     setStatus(`Trying ${ai.label} on ${file.name}...`);
     state.runner ??= createRunner();
     const runner = await state.runner;
-    const { bitmap, width, height } = await runner.run({ file, params, options: { edit, output: 'bitmap', maxPixels: aiInputLimit(ai) } });
+    const { bitmap, width, height } = await runner.run({ file, params, options: { edit, output: 'bitmap', maxPixels: aiInputLimit(ai, frameSettings()) } });
     const w = Math.min(TRY_SIZE, width);
     const h = Math.min(TRY_SIZE, height);
     const x = Math.round(Math.min(width - w, Math.max(0, point.x * width - w / 2)));
@@ -2152,6 +2248,7 @@ els.reset.addEventListener('click', () => {
   state.auto = false;
   state.lastStyle = '';
   els.frame.value = 'none';
+  state.thickness = {};
   tickDetails();
   rememberFrame();
   updateFrame();
@@ -2215,8 +2312,16 @@ els.styleName.addEventListener('input', updateStyleHint);
 els.styleForm.addEventListener('submit', saveStyle);
 els.styleCancel.addEventListener('click', () => els.styleDialog.close());
 els.frame.addEventListener('change', tickDetails);
-for (const control of [els.frame, els.frameWidth]) control.addEventListener('change', updateFrame);
-for (const control of [els.frame, els.frameWidth]) control.addEventListener('change', rememberFrame);
+els.frame.addEventListener('change', updateFrame);
+els.frameWidth.addEventListener('input', () => {
+  setThickness(els.frame.value, els.frameWidth.value);
+  updateFrame();
+});
+for (const control of [els.frame, els.frameWidth]) {
+  control.addEventListener('change', rememberFrame);
+  control.addEventListener('change', updateAiUi); // names the size limit, which depends on the frame
+}
+els.frameWidth.addEventListener('change', drawTiles);
 els.frameFields.addEventListener('input', (event) => {
   const { id, value } = event.target;
   state.detailsTicked = false; // the user's own choice from here on
@@ -2405,6 +2510,7 @@ document.addEventListener('visibilitychange', () => {
   if (state.running) keepAwake();
 });
 els.saveResult.addEventListener('click', saveResult);
+els.share.addEventListener('click', shareResult);
 els.downloadResult.addEventListener('click', downloadResult);
 els.discardResult.addEventListener('click', discardResult);
 els.showFailed.addEventListener('click', () => {
@@ -2488,6 +2594,7 @@ listFrames();
 chooseDial(state.dial);
 straightenRuler.use(els.straighten, { label: 'Straighten', ticks: 30, major: 5, describe: degrees });
 strengthRuler.use(els.aiStrength, { label: 'AI strength', ticks: 18, major: 6, describe: (value) => `${value}%` });
+thicknessRuler.use(els.frameWidth, { label: 'Border thickness', ticks: 28, major: 10, describe: (value) => `${value}%` });
 arrange();
 updateOutputs();
 $('text-author').value = readPref(AUTHOR_KEY) ?? '';
@@ -2520,9 +2627,10 @@ if ('serviceWorker' in navigator) {
   refreshForThreads().catch(() => {}); // without it AI still works, only slower
   navigator.serviceWorker.register('sw.js').catch((e) => setStatus(`Offline support is off: ${errorText(e)}`, true));
 }
-restoreResults(ZIP_NAME).then((files) => {
-  if (!files.length || state.running || state.results) return;
-  setResults(files, true);
+restoreResults(ZIP_NAME).then((target) => {
+  if (!target || state.running || state.results) return;
+  setResults(target.files, true);
+  setShare(target.entries, true);
   setStatus('Your last result is still on this device.');
 }).then(offerResume);
 loadOutputFolder().then((dir) => {

@@ -3,10 +3,10 @@ import { autoParams, withoutDetail } from './auto.js';
 import { crc32 } from './crc32.js';
 import { planEdit } from './crop.js';
 import { encodeCanvas } from './encode.js';
-import { MAX_AREA_GROWTH, MAX_EDGE_GROWTH } from './frame.js';
+import { frameGrowth } from './frame.js';
 
 // iOS Safari refuses canvases above about 16.7 MP; used only as a retry when a full-size render fails.
-const SAFE_CANVAS_AREA = 16_777_216;
+export const SAFE_CANVAS_AREA = 16_777_216;
 
 // iOS resets graphics when memory runs short; they come back a moment later.
 const RESET_WAITS_MS = [300, 1000];
@@ -29,7 +29,7 @@ export function fitWithin(width, height, maxWidth, maxHeight) {
 export async function processImage(file, params, options, makeCanvas) {
   const result =
     (await attempt(file, params, options, makeCanvas, options.maxPixels ?? Infinity)) ??
-    (await attempt(file, params, options, makeCanvas, SAFE_CANVAS_AREA / (frameOf(options) ? MAX_AREA_GROWTH : 1)));
+    (await attempt(file, params, options, makeCanvas, SAFE_CANVAS_AREA / frameGrowth(frameOf(options)).area));
   if (!result) throw new Error('not enough graphics memory for this photo');
   if (!result.blob) return result;
   const crc = crc32(new Uint8Array(await result.blob.arrayBuffer()));
@@ -69,7 +69,7 @@ async function attempt(file, params, options, makeCanvas, maxArea) {
   };
   let bitmap;
   try {
-    const maxEdge = Math.floor(renderer.maxTextureSize / (frame ? MAX_EDGE_GROWTH : 1));
+    const maxEdge = Math.floor(renderer.maxTextureSize / frameGrowth(frame).edge);
     bitmap = await decode(file, maxEdge, maxArea, params.auto ? measure : undefined, options.edit);
     try {
       const { gl } = renderer;

@@ -37,6 +37,7 @@ const APP_FILES = [
   'lib/runner.js',
   'lib/safe-place.js',
   'lib/save.js',
+  'lib/share.js',
   'lib/store.js',
   'lib/styles.js',
   'lib/sync.js',

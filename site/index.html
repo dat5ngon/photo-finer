@@ -69,9 +69,10 @@
           <button id="resume-run" type="button" class="button primary">Continue</button>
           <button id="discard-run" type="button" class="link">Discard this run</button>
         </div>
-        <!-- Safari (see savesOnTap in lib/device.js), and photos that could not be uploaded to Safe Place. -->
+        <!-- Saving is for Safari (see savesOnTap in lib/device.js) and photos that could not be uploaded to Safe Place. -->
         <div id="results" class="results" hidden>
           <button id="save-result" type="button" class="button primary">Save photo</button>
+          <button id="share" type="button" class="button" hidden>Share photo</button>
           <button id="download-result" type="button" class="link" hidden>Download instead</button>
           <button id="upload-result" type="button" class="link" hidden>Send to Safe Place</button>
           <button id="discard-result" type="button" class="link" hidden>Discard</button>
@@ -180,12 +181,12 @@
               <option value="film">Film</option>
             </optgroup>
           </select>
-          <select id="frame-width" aria-label="Frame width" hidden>
-            <option value="thin">Thin</option>
-            <option value="medium" selected>Medium</option>
-            <option value="wide">Wide</option>
-          </select>
         </div>
+          <div id="thickness" class="control" hidden>
+            <label for="frame-width">Border thickness <output for="frame-width"></output></label>
+            <input id="frame-width" type="range" min="1" max="15" step="0.5" value="5">
+            <div id="thickness-ruler" class="ruler"><div></div></div>
+          </div>
         <p id="frame-note" class="hint" hidden>This photo has no camera details. You can type them under Text on the frame.</p>
           <button id="edit-text" type="button" class="button phone-only" aria-haspopup="dialog" hidden>Text on the frame</button>
           <details id="frame-text" class="advanced" hidden>
