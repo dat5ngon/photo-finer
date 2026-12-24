@@ -72,13 +72,14 @@ async function attempt(file, params, options, makeCanvas, maxArea) {
     bitmap = await decode(file, maxEdge, maxArea, params.auto ? measure : undefined);
     try {
       const { gl } = renderer;
-      renderer.setImage(bitmap.image);
+      const { width, height } = bitmap.image;
       renderer.setFrame(frame);
+      renderer.setImage(bitmap.image, { closeSource: true });
       renderer.render(values);
+      renderer.dropImage(); // encoding is the memory peak
       // Browsers may silently give a smaller buffer than asked for.
       if (gl.drawingBufferWidth !== canvas.width || gl.drawingBufferHeight !== canvas.height) return null;
       if (gl.isContextLost() || gl.getError() !== gl.NO_ERROR) return null;
-      const { width, height } = bitmap.image;
       if (options.output === 'bitmap') {
         const image = 'transferToImageBitmap' in canvas ? canvas.transferToImageBitmap() : await createImageBitmap(canvas);
         return { bitmap: image, width, height, resized: bitmap.resized };

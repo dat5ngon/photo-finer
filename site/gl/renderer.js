@@ -23,6 +23,8 @@ export class Renderer {
     this.canvas = canvas;
     this.options = options;
     this.source = null;
+    /** The image's own size; a closed source no longer tells. */
+    this.size = null;
     this.view = null;
     this.frame = null;
     /** The photo's place on the canvas, see placeInFrame. */
@@ -43,14 +45,19 @@ export class Renderer {
     if (view) this.setView(view);
   }
 
-  /** @param {ImageBitmap | HTMLCanvasElement} source kept for context restore; the caller owns it */
-  setImage(source) {
+  /**
+   * @param {ImageBitmap | HTMLCanvasElement} source kept for context restore; the caller owns it
+   * @param {{ closeSource?: boolean }} [options] closeSource frees the ImageBitmap once the GPU has it, before the canvas grows
+   */
+  setImage(source, { closeSource = false } = {}) {
     const { gl } = this;
     this.source = source;
+    this.size = { width: source.width, height: source.height };
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
-    this.setView({ x: 0, y: 0, w: source.width, h: source.height });
+    if (closeSource) source.close();
+    this.setView({ x: 0, y: 0, w: this.size.width, h: this.size.height });
   }
 
   /** Shows only this part of the image, in image pixels, one per canvas pixel. */
@@ -71,7 +78,7 @@ export class Renderer {
 
   /** @param {typeof DEFAULT_PARAMS} params @param {boolean} [bypass] draw the untouched image */
   render(params, bypass = false) {
-    const { gl, loc, source, view, place } = this;
+    const { gl, loc, source, size, view, place } = this;
     if (!source || gl.isContextLost()) return;
     if (place.color) {
       const [r, g, b] = [1, 3, 5].map((i) => parseInt(place.color.slice(i, i + 2), 16) / 255);
@@ -85,8 +92,8 @@ export class Renderer {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.uniform1i(loc.u_image, 0);
-    gl.uniform4f(loc.u_view, view.x / source.width, view.y / source.height, view.w / source.width, view.h / source.height);
-    gl.uniform2f(loc.u_texel, 1 / source.width, 1 / source.height);
+    gl.uniform4f(loc.u_view, view.x / size.width, view.y / size.height, view.w / size.width, view.h / size.height);
+    gl.uniform2f(loc.u_texel, 1 / size.width, 1 / size.height);
     gl.uniform1f(loc.u_exposure, params.exposure);
     gl.uniform1f(loc.u_contrast, params.contrast);
     gl.uniform1f(loc.u_saturation, params.saturation);
@@ -113,6 +120,12 @@ export class Renderer {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
     canvas.width = 1;
     canvas.height = 1;
+  }
+
+  /** Frees the image on the GPU and keeps what is drawn. */
+  dropImage() {
+    this.gl.deleteTexture(this.texture);
+    this.source = null;
   }
 
   /** Frees GPU memory; the canvas can be dropped afterwards. */
