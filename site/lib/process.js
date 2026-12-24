@@ -1,6 +1,7 @@
 import { Renderer } from '../gl/renderer.js';
 import { autoParams, withoutDetail } from './auto.js';
 import { crc32 } from './crc32.js';
+import { encodeCanvas } from './encode.js';
 import { MAX_AREA_GROWTH, MAX_EDGE_GROWTH } from './frame.js';
 
 // iOS Safari refuses canvases above about 16.7 MP; used only as a retry when a full-size render fails.
@@ -82,8 +83,8 @@ async function attempt(file, params, options, makeCanvas, maxArea) {
         const image = 'transferToImageBitmap' in canvas ? canvas.transferToImageBitmap() : await createImageBitmap(canvas);
         return { bitmap: image, width, height, resized: bitmap.resized };
       }
-      const blob = await encode(canvas, options.type, options.quality);
-      return blob ? { blob, width, height, resized: bitmap.resized } : null;
+      const blob = await encodeCanvas(canvas, options.type, options.quality);
+      return gl.isContextLost() ? null : { blob, width, height, resized: bitmap.resized };
     } catch {
       return null;
     }
@@ -137,9 +138,4 @@ export function decodeError(file, e) {
 /** By name too: Windows does not know the type. */
 export function isHeic(file) {
   return /^image\/hei[cf]/.test(file.type) || /\.hei[cf]$/i.test(file.name);
-}
-
-function encode(canvas, type, quality) {
-  if ('convertToBlob' in canvas) return canvas.convertToBlob({ type, quality });
-  return new Promise((resolve) => canvas.toBlob(resolve, type, quality));
 }

@@ -1,6 +1,7 @@
 // AI Enhance: runs the ONNX upscaler on one image at a time, in fixed-size padded tiles.
 import { drawCaption } from '../lib/caption.js';
 import { crc32 } from '../lib/crc32.js';
+import { encodeCanvas } from '../lib/encode.js';
 import { placeInFrame } from '../lib/frame.js';
 import { GpuModel } from '../lib/gpu-model.js';
 import { keysFrom, withStore } from '../lib/store.js';
@@ -268,7 +269,7 @@ async function enhance({ id, bitmap, scale, strength, sharpenAmount, maxOutputPi
       await model.release();
       model = null;
     }
-    const blob = await out.convertToBlob({ type: options.type, quality: options.quality });
+    const blob = await encodeCanvas(out, options.type, options.quality);
     const crc = crc32(new Uint8Array(await blob.arrayBuffer()));
     return { blob, crc, width: out.width, height: out.height, resized: size.resized, tileMs };
   } finally {
@@ -298,7 +299,7 @@ async function join({ prefix, width, height, options }) {
     rows += part.height;
   }
   if (rows !== height) throw new Error('part of this photo is missing; process it again');
-  const blob = await out.convertToBlob({ type: options.type, quality: options.quality });
+  const blob = await encodeCanvas(out, options.type, options.quality);
   out.width = 1;
   out.height = 1;
   return { blob, crc: crc32(new Uint8Array(await blob.arrayBuffer())), width: place.width, height: place.height };

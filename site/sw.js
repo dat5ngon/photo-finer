@@ -21,6 +21,7 @@ const APP_FILES = [
   'lib/caption.js',
   'lib/crc32.js',
   'lib/device.js',
+  'lib/encode.js',
   'lib/exif.js',
   'lib/feedback.js',
   'lib/frame.js',
