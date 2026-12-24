@@ -18,9 +18,11 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    env:
+      UPLOAD: github-pages-${{ github.run_attempt }}
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.first.outputs.page_url || steps.second.outputs.page_url || steps.third.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - run: node --test site-tests/*.test.mjs
@@ -28,6 +30,27 @@ jobs:
       # Only site/ is published; training/ and data/ never go live.
       - uses: actions/upload-pages-artifact@v3
         with:
+          # A name per attempt: a re-run fails when it finds two uploads with the same name.
+          name: ${{ env.UPLOAD }}
           path: site
-      - id: deployment
+      # GitHub sometimes finds the upload only after a while, so publishing is tried three times.
+      - id: first
         uses: actions/deploy-pages@v4
+        continue-on-error: true
+        with:
+          artifact_name: ${{ env.UPLOAD }}
+      - if: steps.first.outcome == 'failure'
+        run: sleep 20
+      - id: second
+        if: steps.first.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+        with:
+          artifact_name: ${{ env.UPLOAD }}
+      - if: steps.second.outcome == 'failure'
+        run: sleep 60
+      - id: third
+        if: steps.second.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ env.UPLOAD }}
