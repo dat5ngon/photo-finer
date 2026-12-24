@@ -54,6 +54,7 @@ const AUTHOR_TIME_KEY = 'author-changed';
 const DELETED_STYLES_KEY = 'styles-deleted';
 const SAVE_MODE_KEY = 'save-mode';
 const OVERWRITE_KEY = 'overwrite';
+const FRAME_KEY = 'frame';
 /** Frame texts that can come from the photo itself. */
 const PHOTO_TEXTS = ['author', 'camera', 'lens', 'settings', 'date'];
 /** The ones a frame for camera details turns on by itself. */
@@ -414,6 +415,27 @@ function tickDetails() {
     for (const box of boxes) box.checked = false;
     state.detailsTicked = false;
   }
+}
+
+/** Keeps the frame for the next visit, without typed texts: those belong to the photos of this one. */
+function rememberFrame() {
+  const shown = PHOTO_TEXTS.filter((key) => $(`show-${key}`).checked);
+  writePref(FRAME_KEY, JSON.stringify({ kind: els.frame.value, width: els.frameWidth.value, shown, ticked: Boolean(state.detailsTicked) }));
+}
+
+function restoreFrame() {
+  let saved;
+  try {
+    saved = JSON.parse(readPref(FRAME_KEY));
+  } catch {
+    return; // damaged
+  }
+  const has = (select, value) => [...select.options].some((option) => option.value === value);
+  if (!saved || !has(els.frame, saved.kind)) return;
+  els.frame.value = saved.kind;
+  if (has(els.frameWidth, saved.width)) els.frameWidth.value = saved.width;
+  for (const key of PHOTO_TEXTS) $(`show-${key}`).checked = Boolean(saved.shown?.includes?.(key));
+  state.detailsTicked = saved.ticked === true;
 }
 
 /** Says why a frame for camera details shows none. */
@@ -1552,6 +1574,7 @@ els.reset.addEventListener('click', () => {
   state.lastStyle = '';
   els.frame.value = 'none';
   tickDetails();
+  rememberFrame();
   updateFrame();
   showParams(DEFAULT_PARAMS);
 });
@@ -1603,6 +1626,7 @@ els.styleForm.addEventListener('submit', saveStyle);
 els.styleCancel.addEventListener('click', () => els.styleDialog.close());
 els.frame.addEventListener('change', tickDetails);
 for (const control of [els.frame, els.frameWidth]) control.addEventListener('change', updateFrame);
+for (const control of [els.frame, els.frameWidth]) control.addEventListener('change', rememberFrame);
 els.frameText.addEventListener('input', (event) => {
   const { id, value } = event.target;
   state.detailsTicked = false; // the user's own choice from here on
@@ -1616,6 +1640,7 @@ els.frameText.addEventListener('input', (event) => {
     writePref(AUTHOR_KEY, value);
     writePref(AUTHOR_TIME_KEY, String(Date.now()));
   }
+  rememberFrame();
   updateFrame();
 });
 els.aiTry.addEventListener('click', () => tryAi());
@@ -1767,6 +1792,7 @@ if (isMobile) {
 }
 updateOutputs();
 $('text-author').value = readPref(AUTHOR_KEY) ?? '';
+restoreFrame();
 updateFrame();
 listStyles();
 updateFolderUi();
