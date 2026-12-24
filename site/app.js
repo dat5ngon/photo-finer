@@ -176,6 +176,8 @@ const state = {
   selected: null,
   previewBitmap: null,
   previewToken: 0,
+  /** The graphics were reset during a run; the preview is read again when it ends. */
+  previewLost: false,
   renderer: null,
   params: { ...DEFAULT_PARAMS },
   /** Auto: every photo gets its own values, and the sliders show the selected photo's. */
@@ -1310,6 +1312,8 @@ async function processAll({ resume = false } = {}) {
   } finally {
     endRecord();
     setRunning(false);
+    if (state.previewLost && state.selected) showPreview(state.selected, true);
+    state.previewLost = false;
     state.wakeLock?.release();
     refreshSaved();
   }
@@ -1777,6 +1781,9 @@ els.preview.addEventListener('webglcontextrestored', () => {
   try {
     state.renderer?.restore();
     scheduleRender();
+    // iOS also loses the pixels of the kept preview image, so read the photo again; after a run, to save memory.
+    if (state.running) state.previewLost = true;
+    else if (state.selected) showPreview(state.selected, true);
     setStatus('Graphics context restored.');
   } catch (e) {
     setStatus(`Cannot restore graphics: ${errorText(e)}`, true);
