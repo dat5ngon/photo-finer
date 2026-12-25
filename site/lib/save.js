@@ -221,8 +221,11 @@ export class ZipTarget {
     return `Downloaded ${count}${zips > 1 ? ` as ${zips} ZIPs` : zips ? ' as a ZIP' : ''}`;
   }
 
-  /** Resolves with { name, kept, stored }; kept means the user has yet to save it, stored that it survives a page reload. */
-  async save(name, blob, crc) {
+  /**
+   * Resolves with { name, kept, stored }; kept means the user has yet to save it, stored that it survives a page reload.
+   * @param {Array<string | IDBKeyRange>} [replaces] stored keys the result makes obsolete, deleted in the same step
+   */
+  async save(name, blob, crc, replaces = []) {
     let finalName = name;
     for (let n = 1; this.#names.has(finalName); n++) finalName = withSuffix(name, n);
     this.#names.add(finalName);
@@ -235,7 +238,10 @@ export class ZipTarget {
     if (savesOnTap) {
       // Safari may reload the page when memory runs low; the copy on this device survives that.
       const key = paddedKey(RESULT_PREFIX, this.#stored++);
-      stored = await withStore('readwrite', (store) => store.put(entry, key)).then(() => true, () => false);
+      stored = await withStore('readwrite', (store) => {
+        for (const old of replaces) store.delete(old);
+        return store.put(entry, key);
+      }).then(() => true, () => false);
     }
     return { name: finalName, kept: this.savesOnTap, stored };
   }
@@ -320,9 +326,9 @@ export class SafePlaceTarget {
     return this.#kept.entries.length;
   }
 
-  /** One at a time, so results with the same name get different ones. Resolves with { name, kept }. */
-  save(name, blob, crc) {
-    const saving = this.#chain.then(() => this.#save(name, blob, crc));
+  /** One at a time, so results with the same name get different ones. Like ZipTarget.save(). */
+  save(name, blob, crc, replaces) {
+    const saving = this.#chain.then(() => this.#save(name, blob, crc, replaces));
     this.#chain = saving.catch(() => {});
     return saving;
   }
@@ -355,7 +361,7 @@ export class SafePlaceTarget {
     this.files = this.#kept.files.map((file) => ({ ...file, uploadable: true }));
   }
 
-  async #save(name, blob, crc) {
+  async #save(name, blob, crc, replaces) {
     const bytes = await bytesOf(blob);
     if (bytes.byteLength > MAX_UPLOAD_BYTES) {
       this.problem = `larger than Safe Place's limit of ${MAX_UPLOAD_BYTES / 1024 / 1024} MB`;
@@ -367,7 +373,7 @@ export class SafePlaceTarget {
         this.#stopped = true; // the rest would wait for the same failure
       }
     }
-    return this.#kept.save(name, new Blob([bytes], { type: blob.type }), crc);
+    return this.#kept.save(name, new Blob([bytes], { type: blob.type }), crc, replaces);
   }
 
   async #upload(name, bytes, type) {

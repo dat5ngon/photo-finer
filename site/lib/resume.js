@@ -36,10 +36,14 @@ export async function loadJob() {
   }
 }
 
-/** Call once a photo's result is stored. Not after a failure: a page that is being reloaded makes photos fail too. */
+/** What the job keeps for one photo. Delete it once its result is safe, not after a failure: a page that is being reloaded makes photos fail too. */
+export function photoKeys(index) {
+  return [paddedKey(FILE_PREFIX, index), keysFrom(paddedKey(SECTION_PREFIX, index))];
+}
+
+/** For a photo whose result went elsewhere, such as Safe Place. */
 export async function finishPhoto(index) {
-  await withStore('readwrite', (store) => store.delete(paddedKey(FILE_PREFIX, index))).catch(() => {});
-  await withStore('readwrite', (store) => store.delete(keysFrom(paddedKey(SECTION_PREFIX, index)))).catch(() => {});
+  for (const key of photoKeys(index)) await withStore('readwrite', (store) => store.delete(key)).catch(() => {});
 }
 
 export async function dropJob() {

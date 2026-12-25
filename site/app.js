@@ -13,7 +13,7 @@ import { findStyle, loadStyles, MAX_STYLES, putStyle, sameParams, storeStyles } 
 import { dropThumbnails, lazyThumbnail } from './lib/thumbs.js';
 import { inputSize, tileCount } from './lib/tile.js';
 import { visibleArea } from './lib/view.js';
-import { crashSuspect, describeStop, dropJob, endRecord, enhanceInSections, finishPhoto, loadJob, noteEngine, noteProgress, saveJob, startRecord } from './lib/resume.js';
+import { crashSuspect, describeStop, dropJob, endRecord, enhanceInSections, finishPhoto, loadJob, noteEngine, noteProgress, photoKeys, saveJob, startRecord } from './lib/resume.js';
 import { Ruler } from './lib/ruler.js';
 import { createRunner } from './lib/runner.js';
 import { isIOS, isMobile, savesOnTap } from './lib/device.js';
@@ -1947,9 +1947,9 @@ async function processAll({ resume = false } = {}) {
           if (result.resized) notes.add("some photos were downscaled to fit this device's limits");
         }
         setItemStatus(item, 'saving');
-        const { name, kept: waits, stored } = await target.save(outputName(item.file.name, result.blob.type, item.exif.camera), result.blob, result.crc);
+        const { name, kept: waits, stored } = await target.save(outputName(item.file.name, result.blob.type, item.exif.camera), result.blob, result.crc, isIOS ? photoKeys(item.jobIndex) : []);
         if (isIOS && (stored || !waits)) {
-          await finishPhoto(item.jobIndex);
+          if (!stored) await finishPhoto(item.jobIndex);
           toResume--;
         }
         if (!target.entries) await pile?.add(name, result.blob, savesOnTap).catch(() => {});
