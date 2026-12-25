@@ -400,10 +400,11 @@ progress { width: 100%; }
   .info-name, .crop-row + .control label { flex: 1; min-width: 0; overflow: hidden; text-align: center; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 0.75rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
   .crop-row + .control label { display: block; }
   .crop-row + .control output { color: inherit; }
-  .photo-side:has(.cropping) .info-bar { display: none; }
+  .photo-side:has(.cropping) .info-bar { min-height: 44px; visibility: hidden; }
 
   .panel { border: 0; }
-  .panel-scroll { flex: 0 1 auto; max-height: 38dvh; padding: 0.25rem 0.75rem; }
+  /* The same height for every tool, so the photo keeps its size. Longer ones scroll. */
+  .panel-scroll { flex: 0 1 auto; height: 176px; max-height: 38dvh; padding: 0.25rem 0.75rem; }
   .panel-scroll .controls { gap: 0.25rem; }
   .panel-scroll .export { gap: 0.4rem; margin: 0; padding: 0; border: 0; }
   .panel-scroll .export legend { display: none; }
@@ -509,7 +510,7 @@ progress { width: 100%; }
   main { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr) 320px; }
   body:not(.has-photos) main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
   .panel { justify-content: flex-end; }
-  .panel-scroll { max-height: none; }
+  .panel-scroll { height: auto; max-height: none; }
   .results .button, .results.done .button { flex: 1 0 40%; }
 }
 

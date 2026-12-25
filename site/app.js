@@ -181,6 +181,7 @@ const els = {
   textLocation: $('text-location'),
   textNote: $('text-note'),
   panel: $('panel'),
+  panelScroll: document.querySelector('.panel-scroll'),
   tabs: $('tabs'),
   infoBar: $('info-bar'),
   infoName: $('info-name'),
@@ -1084,6 +1085,7 @@ function showSection(name) {
   for (const tab of els.tabs.children) tab.setAttribute('aria-pressed', String(tab.dataset.show === name));
   if (name === 'crop') startCrop();
   else stopCrop();
+  els.panelScroll.scrollTop = 0;
   updateInfoName();
   drawTiles();
 }
