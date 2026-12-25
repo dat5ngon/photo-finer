@@ -1,10 +1,16 @@
-// App files: network first, cache as offline fallback. Versioned vendor and model files: cache first.
+// App files: network first, cache as fallback when offline or when the network is too slow. Versioned vendor and model files: cache first.
 // Adds COOP/COEP headers (GitHub Pages cannot) so the page is cross-origin isolated from the second
 // load on, which lets ONNX Runtime use WASM threads. Set ISOLATE to false to turn that off.
 const ISOLATE = true;
 const APP_CACHE = 'app';
 const VENDOR_CACHE = 'vendor';
 const MODEL_CACHE = 'models'; // same name as in workers/ai.worker.js
+/** How long to wait for the network when there is a stored copy: the page itself, and the files it then loads. */
+const PAGE_WAIT_MS = 3000;
+const FILE_WAIT_MS = 10_000; // longer, as mixing new and stored files after an update can break the page
+/** After a wait that long, stored copies are used right away for a while. */
+const SLOW_MS = 30_000;
+let slowUntil = 0;
 const KNOWN_CACHES = [APP_CACHE, VENDOR_CACHE, MODEL_CACHE];
 // Every app file, so the app also works offline when the browser served some from its memory cache.
 const APP_FILES = [
@@ -30,6 +36,7 @@ const APP_FILES = [
   'lib/gallery.js',
   'lib/gpu-model.js',
   'lib/history.js',
+  'lib/offline.js',
   'lib/prefs.js',
   'lib/process.js',
   'lib/resume.js',
@@ -111,9 +118,13 @@ async function cacheFirst(request, cacheName) {
 
 async function networkFirst(request, cacheName, onFresh) {
   const cache = await caches.open(cacheName);
+  const cached = await cache.match(request, { ignoreSearch: true });
+  if (cached && Date.now() < slowUntil) return withIsolation(cached);
+  const abort = new AbortController();
+  const timer = cached && setTimeout(() => abort.abort(), request.mode === 'navigate' ? PAGE_WAIT_MS : FILE_WAIT_MS);
   try {
     // no-cache: GitHub Pages lets browsers reuse files for 10 minutes, which mixed old and new files after an update.
-    const response = await fetch(request.url, { cache: 'no-cache' });
+    const response = await fetch(request.url, { cache: 'no-cache', signal: abort.signal });
     if (response.ok) {
       const key = new URL(request.url);
       key.search = '';
@@ -122,9 +133,11 @@ async function networkFirst(request, cacheName, onFresh) {
     }
     return withIsolation(response);
   } catch (e) {
-    const cached = await cache.match(request, { ignoreSearch: true });
+    if (abort.signal.aborted) slowUntil = Date.now() + SLOW_MS;
     if (cached) return withIsolation(cached);
     throw e;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

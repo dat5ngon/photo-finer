@@ -44,7 +44,8 @@ Then open http://localhost:8080. `serve.py` serves `site/` with the right MIME t
 - `site/lib/thumbs.js`: thumbnails, made one at a time as they scroll into view.
 - `site/models/`: published model versions and `manifest.json` (see `site/models/README.md`).
 - `site/vendor/`: pinned third-party files (see each folder's `VENDOR.md`).
-- `site/sw.js`: Service Worker. Network first for app files, cache first for versioned vendor and model files, and COOP/COEP headers so WASM can use threads (GitHub Pages cannot set headers). Only the CPU path uses them: on the GPU they gained nothing and leaked memory at every worker restart.
+- `site/lib/offline.js`: Download for offline use: stores the runtime and model files that every AI mode needs on this device (about 37 MB on an iPhone, 30 to 43 MB elsewhere). Update its file list when `site/vendor/` changes; a test compares the two.
+- `site/sw.js`: Service Worker. Network first for app files, or the stored copy when the network takes more than 3 seconds for the page or 10 for a file; cache first for versioned vendor and model files, and COOP/COEP headers so WASM can use threads (GitHub Pages cannot set headers). Only the CPU path uses them: on the GPU they gained nothing and leaked memory at every worker restart.
 - `site/lib/feedback.js`, `site/config.json`: ratings; `feedbackUrl` empty means off.
 - `training/`: model tooling, never published. See `training/README.md`.
 - `feedback/`: the ratings Worker, never published by Pages. See `feedback/README.md`.

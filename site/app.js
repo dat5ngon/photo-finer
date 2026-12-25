@@ -7,6 +7,7 @@ import { CropBox } from './lib/crop-box.js';
 import { readExif } from './lib/exif.js';
 import { detailsLayout, frameGrowth, frameWidth, placeInFrame } from './lib/frame.js';
 import { EditHistory } from './lib/history.js';
+import { canGoOffline, missingFiles, storeFiles, totalBytes } from './lib/offline.js';
 import { readPref, writePref } from './lib/prefs.js';
 import { isSignedIn, loadSettings, saveSettings } from './lib/safe-place.js';
 import { findStyle, loadStyles, MAX_STYLES, putStyle, sameParams, storeStyles } from './lib/styles.js';
@@ -192,6 +193,9 @@ const els = {
   more: $('more'),
   done: $('done'),
   moreDialog: $('more-dialog'),
+  offline: $('offline'),
+  offlineGet: $('offline-get'),
+  offlineNote: $('offline-note'),
   photoList: $('photo-list'),
   textDialog: $('text-dialog'),
   editText: $('edit-text'),
@@ -2242,6 +2246,45 @@ async function initAi() {
   updateAiUi();
   showAuto();
   prefetchNewVersion(state.manifest);
+  updateOffline().catch(() => {}); // without storage the section stays hidden
+}
+
+// ---- Offline use ----
+
+const roundMb = (bytes) => Math.max(1, Math.round(bytes / 1e6));
+
+/** Shows whether every AI mode works offline with the chosen model. */
+async function updateOffline() {
+  if (!canGoOffline || els.offlineGet.disabled) return;
+  const missing = await missingFiles(versionById(els.aiVersion.value));
+  els.offlineGet.hidden = !missing.length;
+  // Safari keeps the storage of a Home Screen app apart, and may clear that of a tab.
+  const inTab = isIOS && !navigator.standalone;
+  const parts = missing.length
+    ? [`Editing already works offline. This adds every AI mode: ${roundMb(totalBytes(missing))} MB.`]
+    : ['Ready offline, with every AI mode. Safe Place still needs internet.'];
+  if (inTab) parts.push(missing.length ? 'First tap Share, then Add to Home Screen, and download from that icon: Safari may delete what a tab has stored.' : 'Safari may delete this after a week without a visit. The Home Screen app keeps it longer, but needs its own download.');
+  els.offlineNote.textContent = parts.join(' ');
+  els.offline.hidden = false;
+}
+
+async function getOffline() {
+  els.offlineGet.disabled = true;
+  let problem = '';
+  try {
+    const missing = await missingFiles(versionById(els.aiVersion.value));
+    const total = roundMb(totalBytes(missing));
+    const show = (done) => {
+      els.offlineNote.textContent = `Downloading: ${Math.round(done / 1e6)} of ${total} MB. Keep the app open.`;
+    };
+    show(0);
+    await storeFiles(missing, show);
+  } catch (e) {
+    problem = `The download stopped (${errorText(e)}). Tap again to carry on. `;
+  }
+  els.offlineGet.disabled = false;
+  await updateOffline().catch(() => {});
+  if (problem) els.offlineNote.textContent = problem + els.offlineNote.textContent;
 }
 
 function setBypass(on) {
@@ -2556,7 +2599,9 @@ els.aiVersion.addEventListener('change', () => {
   saveVersionChoice(els.aiVersion.value, state.manifest);
   state.ai.info = null;
   updateAiUi();
+  updateOffline().catch(() => {});
 });
+els.offlineGet.addEventListener('click', getOffline);
 els.chooseFolder.addEventListener('click', chooseFolder);
 els.process.addEventListener('click', () => processAll());
 els.cancel.addEventListener('click', cancelAll);
