@@ -141,6 +141,12 @@ export class FolderTarget {
   }
 }
 
+/** The first free number after the stored results. Their count is not enough: a failed write leaves a gap. */
+async function nextResult() {
+  const keys = await withStore('readonly', (store) => store.getAllKeys(keysFrom(RESULT_PREFIX)));
+  return keys.length ? Number(keys.at(-1).slice(RESULT_PREFIX.length)) + 1 : 0;
+}
+
 /** Deletes the results kept on this device for recovery. */
 export async function dropStoredResults() {
   if (savesOnTap) await withStore('readwrite', (store) => store.delete(keysFrom(RESULT_PREFIX))).catch(() => {});
@@ -215,7 +221,7 @@ export class ZipTarget {
     return `Downloaded ${count}${zips > 1 ? ` as ${zips} ZIPs` : zips ? ' as a ZIP' : ''}`;
   }
 
-  /** Resolves with { name, kept }; kept means the user has yet to save it. */
+  /** Resolves with { name, kept, stored }; kept means the user has yet to save it, stored that it survives a page reload. */
   async save(name, blob, crc) {
     let finalName = name;
     for (let n = 1; this.#names.has(finalName); n++) finalName = withSuffix(name, n);
@@ -225,12 +231,13 @@ export class ZipTarget {
     if (savesOnTap) data = new Uint8Array(await bytesOf(blob));
     const entry = { name: finalName, data, type: blob.type, crc };
     this.collect(entry);
+    let stored = false;
     if (savesOnTap) {
       // Safari may reload the page when memory runs low; the copy on this device survives that.
       const key = paddedKey(RESULT_PREFIX, this.#stored++);
-      await withStore('readwrite', (store) => store.put(entry, key)).catch(() => {});
+      stored = await withStore('readwrite', (store) => store.put(entry, key)).then(() => true, () => false);
     }
-    return { name: finalName, kept: this.savesOnTap };
+    return { name: finalName, kept: this.savesOnTap, stored };
   }
 
   /** Takes in the results an interrupted run left on this device; returns how many. */
@@ -240,7 +247,7 @@ export class ZipTarget {
       this.#names.add(entry.name);
       this.collect(entry);
     }
-    this.#stored = entries.length;
+    this.#stored = await nextResult();
     return entries.length;
   }
 
@@ -248,7 +255,7 @@ export class ZipTarget {
   async keepStored() {
     const entries = await withStore('readonly', (store) => store.getAll(keysFrom(RESULT_PREFIX))).catch(() => []);
     for (const entry of entries) this.#names.add(entry.name);
-    this.#stored = entries.length;
+    this.#stored = await nextResult().catch(() => 0);
   }
 
   collect({ name, data, type, crc }) {

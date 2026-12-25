@@ -1858,6 +1858,8 @@ async function processAll({ resume = false } = {}) {
   let saved = 0;
   let failed = 0;
   let cancelled = 0;
+  /** Photos that are not done as far as a later page is concerned. */
+  let toResume = items.length;
 
   const pile = canSharePhotos([{ name: 'photo.jpg', type: options.type }]) ? new SharePile() : null;
   els.showFailed.hidden = true;
@@ -1945,7 +1947,11 @@ async function processAll({ resume = false } = {}) {
           if (result.resized) notes.add("some photos were downscaled to fit this device's limits");
         }
         setItemStatus(item, 'saving');
-        const { name, kept: waits } = await target.save(outputName(item.file.name, result.blob.type, item.exif.camera), result.blob, result.crc);
+        const { name, kept: waits, stored } = await target.save(outputName(item.file.name, result.blob.type, item.exif.camera), result.blob, result.crc);
+        if (isIOS && (stored || !waits)) {
+          await finishPhoto(item.jobIndex);
+          toResume--;
+        }
         if (!target.entries) await pile?.add(name, result.blob, savesOnTap).catch(() => {});
         item.savedKey = savedKeys.get(item);
         item.savedName = name;
@@ -1964,7 +1970,6 @@ async function processAll({ resume = false } = {}) {
           setItemStatus(item, 'failed', errorText(e));
         }
       } finally {
-        if (isIOS) await finishPhoto(item.jobIndex);
         if (inSections) state.ai.retryGpu();
         done++;
         els.progress.value = done;
@@ -1988,7 +1993,11 @@ async function processAll({ resume = false } = {}) {
     const allThere = finished.length >= items.length - failed - cancelled;
     setShare(allThere ? [...keptPhotos, ...finished] : [], (!kept.length || keptPhotos.length > 0) && (!before || Boolean(target.entries)));
     if (failedUploads) parts.push(`${failedUploads} could not be uploaded (${target.problem || 'cut off'}) and ${failedUploads === 1 ? 'is' : 'are'} kept here`);
-    if (isIOS) await dropJob();
+    if (isIOS) {
+      // A page that is being reloaded does not get past this wait, so its unfinished photos stay stored.
+      if (toResume > cancelled) await new Promise((resolve) => setTimeout(resolve, 500));
+      await dropJob();
+    }
     if (cancelled) parts.push(`${cancelled} cancelled`);
     parts.push(...notes);
     setStatus(`${parts.join('; ')}.`, allFailed || failedUploads > 0);

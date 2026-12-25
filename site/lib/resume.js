@@ -36,7 +36,7 @@ export async function loadJob() {
   }
 }
 
-/** Call once a photo's result is stored, or has failed for good. */
+/** Call once a photo's result is stored. Not after a failure: a page that is being reloaded makes photos fail too. */
 export async function finishPhoto(index) {
   await withStore('readwrite', (store) => store.delete(paddedKey(FILE_PREFIX, index))).catch(() => {});
   await withStore('readwrite', (store) => store.delete(keysFrom(paddedKey(SECTION_PREFIX, index)))).catch(() => {});
