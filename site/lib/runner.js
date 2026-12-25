@@ -1,4 +1,4 @@
-import { isMobile } from './device.js';
+import { isIOS, isMobile } from './device.js';
 import { processImage } from './process.js';
 
 const WORKER_URL = new URL('../workers/adjust.worker.js', import.meta.url);
@@ -11,8 +11,12 @@ export class CancelError extends Error {
   }
 }
 
-/** Parallel jobs for this device: cores - 1, between 1 and 4, at most 2 on phones and low-memory devices. */
+/**
+ * Parallel jobs for this device: cores - 1, between 1 and 4, at most 2 on phones and low-memory devices.
+ * One on iPhone and iPad, where Safari reloads pages that use too much memory.
+ */
 export function poolSize() {
+  if (isIOS) return 1;
   const cores = navigator.hardwareConcurrency || 2;
   const lowMemory = navigator.deviceMemory !== undefined && navigator.deviceMemory <= 4;
   const size = Math.max(1, Math.min(4, cores - 1));

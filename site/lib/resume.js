@@ -1,6 +1,6 @@
-// AI runs that can continue after a page reload (iPhone and iPad, where Safari reloads long runs).
-// A job keeps its settings, its unfinished photos and the finished sections of the current photo on
-// this device. Everything is deleted when the run ends, is discarded, or a new one starts.
+// Runs that can continue after a page reload (iPhone and iPad, where Safari reloads heavy pages).
+// A job keeps its settings, its unfinished photos and with AI the finished sections of the
+// current photo, on this device. Everything is deleted when the run ends, is discarded, or a new one starts.
 import { MAX_OUTPUT_PIXELS } from './ai.js';
 import { readPref, writePref } from './prefs.js';
 import { keysFrom, paddedKey, withStore } from './store.js';

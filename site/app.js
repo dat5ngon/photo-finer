@@ -1739,14 +1739,14 @@ async function offerResume() {
   if (!job || state.running || state.items.length) return;
   const stop = describeStop();
   setJob(job);
-  setStatus(`The last AI run ${stop || 'was cut off'}. The finished part is still here.`);
+  setStatus(`The last ${job.settings.ai ? 'AI run' : 'run'} ${stop || 'was cut off'}. The finished part is still here.`);
 }
 
 /** Puts the interrupted run's photos and settings back, then carries on. */
 async function resumeRun() {
   const { job } = state;
   const { params, format, quality, frame, titles, edits, ai } = job.settings;
-  if (!state.manifest) {
+  if (ai && !state.manifest) {
     setStatus('The AI model list is still loading. Try again in a moment.', true);
     return;
   }
@@ -1765,12 +1765,14 @@ async function resumeRun() {
   updateFrame();
   els.format.value = format;
   els.quality.value = quality;
-  const [choice, level] = ai.mode.split('-');
+  const [choice, level] = (ai?.mode ?? 'off').split('-');
   els.aiChoices.find((radio) => radio.value === choice).checked = true;
   if (level) els.aiLevel.value = level;
-  if (choice === 'upscale') els.aiScale.value = String(ai.scale);
-  els.aiStrength.value = String(Math.round(ai.strength * 100));
-  els.aiVersion.value = versionById(ai.versionId).id;
+  if (ai) {
+    if (choice === 'upscale') els.aiScale.value = String(ai.scale);
+    els.aiStrength.value = String(Math.round(ai.strength * 100));
+    els.aiVersion.value = versionById(ai.versionId).id;
+  }
   updateOutputs();
   updateStyles();
   addFiles(job.photos.map(({ file }) => file));
@@ -1896,13 +1898,12 @@ async function processAll({ resume = false } = {}) {
     } else {
       if (kept.length) await target.keepStored?.();
       else await dropStoredResults();
-      if (isIOS) await dropJob();
-      if (inSections) {
+      if (isIOS) {
         items.forEach((item, index) => {
           item.jobIndex = index;
         });
         setStatus('Preparing...');
-        const settings = { params, format: options.type, quality: els.quality.value, frame, titles: items.map((item) => item.title), edits: items.map((item) => edits.get(item)), ai: { mode: ai.mode, scale: ai.scale, strength: ai.strength, versionId: ai.version.id } };
+        const settings = { params, format: options.type, quality: els.quality.value, frame, titles: items.map((item) => item.title), edits: items.map((item) => edits.get(item)), ai: ai && { mode: ai.mode, scale: ai.scale, strength: ai.strength, versionId: ai.version.id } };
         // Without room to store the photos the run still works; it just cannot continue after a reload.
         await saveJob(settings, items.map((item) => item.file)).catch(() => dropJob());
       }
@@ -1911,8 +1912,9 @@ async function processAll({ resume = false } = {}) {
     const startedAt = performance.now();
     setStatus(`Processing ${plural(items.length, 'photo')}${how}...`);
 
-    // With AI on, few photos are in flight so decoded images do not pile up in memory.
-    await forEachLimited(items, useAi ? (isMobile ? 1 : 2) : items.length, async (item) => {
+    // With AI on, and always on iPhone and iPad, few photos are in flight so images do not pile up in memory.
+    const limit = isIOS || (useAi && isMobile) ? 1 : useAi ? 2 : items.length;
+    await forEachLimited(items, limit, async (item) => {
       try {
         if (state.cancelRequested) throw Object.assign(new Error('cancelled'), { name: 'CancelError' });
         let result;
@@ -1962,10 +1964,8 @@ async function processAll({ resume = false } = {}) {
           setItemStatus(item, 'failed', errorText(e));
         }
       } finally {
-        if (inSections) {
-          await finishPhoto(item.jobIndex);
-          state.ai.retryGpu();
-        }
+        if (isIOS) await finishPhoto(item.jobIndex);
+        if (inSections) state.ai.retryGpu();
         done++;
         els.progress.value = done;
         if (!state.cancelRequested) setStatus(`${progressText()}...`);
@@ -1988,7 +1988,7 @@ async function processAll({ resume = false } = {}) {
     const allThere = finished.length >= items.length - failed - cancelled;
     setShare(allThere ? [...keptPhotos, ...finished] : [], (!kept.length || keptPhotos.length > 0) && (!before || Boolean(target.entries)));
     if (failedUploads) parts.push(`${failedUploads} could not be uploaded (${target.problem || 'cut off'}) and ${failedUploads === 1 ? 'is' : 'are'} kept here`);
-    if (inSections) await dropJob();
+    if (isIOS) await dropJob();
     if (cancelled) parts.push(`${cancelled} cancelled`);
     parts.push(...notes);
     setStatus(`${parts.join('; ')}.`, allFailed || failedUploads > 0);
