@@ -163,6 +163,7 @@ const els = {
   undoClear: $('undo-clear'),
   backToEditor: $('back-to-editor'),
   scopeNote: $('scope-note'),
+  useOnAll: $('use-on-all'),
   auto: $('auto'),
   styleList: $('style-list'),
   saveStyle: $('save-style'),
@@ -218,7 +219,7 @@ const sliders = Object.keys(DEFAULT_PARAMS).map((name) => $(name));
 const phoneLayout = window.matchMedia('(max-width: 760px), (max-height: 480px) and (pointer: coarse)');
 
 const state = {
-  /** @type {{ file: File, status: string, button: HTMLButtonElement, stateEl: HTMLElement, edit: import('./lib/crop.js').Edit | null, size: { width: number, height: number } | null }[]} */
+  /** @type {{ file: File, status: string, button: HTMLButtonElement, stateEl: HTMLElement, edit: import('./lib/crop.js').Edit | null, look: Look, size: { width: number, height: number } | null }[]} */
   items: [],
   /** What Clear removed, until photos are added again. */
   cleared: null,
@@ -250,12 +251,11 @@ const state = {
   /** The graphics were reset during a run; the preview is read again when it ends. */
   previewLost: false,
   renderer: null,
-  params: { ...DEFAULT_PARAMS },
-  /** Auto: every photo gets its own values, and the sliders show the selected photo's. */
-  auto: false,
+  /** The sliders while there is no photo; the first one added gets it. */
+  look: newLook(),
+  /** The photo in the preview: the selected one, once it is read. */
+  shown: null,
   styles: loadStyles(DEFAULT_PARAMS),
-  /** The style applied last, offered again when saving. */
-  lastStyle: '',
   bypass: false,
   frame: 0,
   running: false,
@@ -306,7 +306,7 @@ function scheduleRender() {
   if (state.frame) return;
   state.frame = requestAnimationFrame(() => {
     state.frame = 0;
-    state.renderer?.render(state.params, state.bypass);
+    state.renderer?.render((state.shown?.look ?? openLook()).params, state.bypass);
   });
 }
 
@@ -334,8 +334,24 @@ function degrees(angle) {
   return `${signed(angle, 1)}\u00b0`;
 }
 
+/**
+ * A photo's sliders and filter. style is the one applied last, offered again when saving.
+ * With auto on, params are measured from the photo.
+ * @typedef {{ auto: boolean, style: string, params: Record<string, number> }} Look
+ * @returns {Look}
+ */
+function newLook() {
+  return { auto: false, style: '', params: { ...DEFAULT_PARAMS } };
+}
+
+/** The look that the sliders and filters change: the selected photo's. */
+function openLook() {
+  return state.selected?.look ?? state.look;
+}
+
 function readParams() {
-  for (const slider of sliders) state.params[slider.id] = Number(slider.value);
+  const { params } = openLook();
+  for (const slider of sliders) params[slider.id] = Number(slider.value);
 }
 
 function resetSlider(slider) {
@@ -357,7 +373,7 @@ function dialValue(slider) {
 function updateDials() {
   for (const dial of els.dials.children) {
     const name = dial.dataset.slider;
-    dial.setAttribute('aria-pressed', String(name === 'auto' ? state.auto : name === state.dial));
+    dial.setAttribute('aria-pressed', String(name === 'auto' ? openLook().auto : name === state.dial));
     if (name === 'auto') continue;
     const value = dialValue($(name));
     const label = dial.querySelector('.value');
@@ -382,11 +398,8 @@ function chooseDial(name) {
 /** A tap picks a dial. A tap on the one in use turns its effect off, and the next one on again. */
 function tapDial(name) {
   if (name === 'auto') {
-    if (!state.auto) startAuto();
-    else {
-      state.auto = false;
-      showParams(DEFAULT_PARAMS);
-    }
+    if (openLook().auto) applyFilter(DEFAULT_PARAMS);
+    else startAuto();
     return;
   }
   if (name !== state.dial) {
@@ -398,7 +411,7 @@ function tapDial(name) {
   const back = Number(value) === DEFAULT_PARAMS[name] ? state.dialsOff[name] : String(DEFAULT_PARAMS[name]);
   if (back === undefined) return;
   state.dialsOff[name] = value;
-  leaveAuto();
+  openLook().auto = false;
   slider.value = back;
   slidersChanged();
 }
@@ -407,7 +420,7 @@ function tapDial(name) {
 function updateInfoName() {
   const names = {
     adjust: () => els.dials.querySelector(`[data-slider="${state.dial}"]`).title,
-    filters: () => (state.auto ? 'Auto' : activeStyle()?.name ?? (sameParams(DEFAULT_PARAMS, state.params) ? 'Original' : 'Your own settings')),
+    filters: () => (openLook().auto ? 'Auto' : activeStyle()?.name ?? (sameParams(DEFAULT_PARAMS, openLook().params) ? 'Original' : 'Your own settings')),
     crop: () => `Straighten ${degrees(Number(els.straighten.value))}`,
     frame: () => els.frame.selectedOptions[0].textContent,
     export: () => '',
@@ -437,44 +450,55 @@ function aiOn() {
   return aiChoice() !== 'off' && Boolean(state.manifest);
 }
 
-/** What a run applies: the slider values, or the order to measure each photo. */
-function jobParams() {
-  return state.auto ? { auto: aiOn() ? 'tone' : 'all' } : { ...state.params };
+/** What a run applies to a photo: its slider values, or the order to measure it. @param {Look} look */
+function jobParams(look) {
+  return look.auto ? { auto: aiOn() ? 'tone' : 'all' } : { ...look.params };
 }
 
-/** Shows the selected photo's Auto values once it is measured. */
-function showAuto() {
-  const values = state.auto && state.selected?.auto;
-  if (values) showParams(aiOn() ? withoutDetail(values) : values);
+/** Sets the sliders to the open look. Auto's values follow once the photo is measured. */
+function showLook() {
+  const { auto, params } = openLook();
+  const measured = auto && state.selected?.auto;
+  if (measured) showParams(aiOn() ? withoutDetail(measured) : measured);
+  else showParams(params);
 }
 
 function startAuto() {
-  state.auto = true;
-  state.lastStyle = '';
-  showAuto();
-  updateStyles();
-  refreshSaved();
+  Object.assign(openLook(), { auto: true, style: '' });
+  showLook();
 }
 
-/** Moving a slider keeps the values on screen, for all photos. */
-function leaveAuto() {
-  if (!state.auto) return;
-  state.auto = false;
-  if (state.items.length > 1 && !state.running) setStatus(`Auto is off: these values now apply to all ${state.items.length} photos.`);
+/** Applies a saved style, or without a name the original. */
+function applyFilter(params, style = '') {
+  Object.assign(openLook(), { auto: false, style });
+  showParams(params);
+}
+
+/** Gives every photo the selected one's sliders and filter. With Auto, each is measured by itself. */
+function useOnAll() {
+  const { selected } = state;
+  if (!selected || state.running || state.trying) return;
+  for (const item of state.items) if (item !== selected) item.look = structuredClone(selected.look);
+  updateScopeNote();
+  refreshSaved();
+  const n = state.items.length;
+  setStatus(selected.look.auto ? `Auto is on for all ${n} photos. Each gets its own values.` : `All ${n} photos now have these sliders and filter.`);
 }
 
 function activeStyle() {
-  return state.auto ? undefined : state.styles.find((style) => sameParams(style.params, state.params));
+  const { auto, params } = openLook();
+  return auto ? undefined : state.styles.find((style) => sameParams(style.params, params));
 }
 
 function updateStyles() {
-  els.auto.setAttribute('aria-pressed', String(state.auto));
-  els.original.setAttribute('aria-pressed', String(!state.auto && sameParams(DEFAULT_PARAMS, state.params)));
+  const { auto, params } = openLook();
+  els.auto.setAttribute('aria-pressed', String(auto));
+  els.original.setAttribute('aria-pressed', String(!auto && sameParams(DEFAULT_PARAMS, params)));
   const active = activeStyle();
   state.styles.forEach((style, index) => {
-    els.styleList.children[index].setAttribute('aria-pressed', String(!state.auto && sameParams(style.params, state.params)));
+    els.styleList.children[index].setAttribute('aria-pressed', String(!auto && sameParams(style.params, params)));
   });
-  els.saveStyle.disabled = sameParams(DEFAULT_PARAMS, state.params);
+  els.saveStyle.disabled = sameParams(DEFAULT_PARAMS, params);
   els.deleteStyle.hidden = !active;
   els.deleteStyle.textContent = active ? `Delete style "${active.name}"` : '';
   els.deleteStyle.dataset.name = active?.name ?? '';
@@ -493,11 +517,7 @@ function listStyles() {
       const tile = document.createElement('canvas');
       tile.className = 'tile';
       chip.append(tile, label);
-      chip.addEventListener('click', () => {
-        state.auto = false;
-        state.lastStyle = style.name;
-        showParams(style.params);
-      });
+      chip.addEventListener('click', () => applyFilter(style.params, style.name));
       return chip;
     }),
   );
@@ -599,7 +619,7 @@ function updateStyleHint() {
 }
 
 function openStyleDialog() {
-  els.styleName.value = state.lastStyle;
+  els.styleName.value = openLook().style;
   updateStyleHint();
   els.styleDialog.showModal();
   els.styleName.select();
@@ -617,8 +637,8 @@ function saveStyle(event) {
     els.styleHint.textContent = `You have ${MAX_STYLES} styles, the most that fit. Delete one first.`;
     return;
   }
-  if (!changeStyles((styles) => putStyle(styles, name, state.params))) return;
-  state.lastStyle = name;
+  if (!changeStyles((styles) => putStyle(styles, name, openLook().params))) return;
+  openLook().style = name;
   setStatus(`Saved style "${name}".`);
 }
 
@@ -635,7 +655,7 @@ function deleteStyle() {
   if (!window.confirm(`Delete the style "${name}"?`)) return;
   if (!changeStyles((styles) => styles.filter((style) => style !== findStyle(styles, name)))) return;
   writePref(DELETED_STYLES_KEY, JSON.stringify([...deletedStyles(), { name, at: Date.now() }]));
-  state.lastStyle = '';
+  openLook().style = '';
   setStatus(`Deleted style "${name}".`);
   els.auto.focus();
 }
@@ -824,17 +844,20 @@ function photoIsWide() {
 
 // ---- Undo and redo ----
 
-/** Everything that undo brings back. Auto's own values are left out: they are measured, not chosen. */
+/** A photo's own settings as JSON. Auto's values are left out: they are measured, not chosen. */
+function ownSettings({ edit, title, look }) {
+  return JSON.stringify({ edit, title, look: look.auto ? { ...look, params: DEFAULT_PARAMS } : look });
+}
+
+/** Everything that undo brings back. */
 function takeSnapshot() {
   const shown = Object.fromEntries(PHOTO_TEXTS.map((key) => [key, $(`show-${key}`).checked]));
   const texts = Object.fromEntries(['location', ...PHOTO_TEXTS].map((key) => [key, $(`text-${key}`).value]));
   const settings = {
-    params: state.auto ? null : state.params,
-    lastStyle: state.lastStyle,
     frame: { kind: els.frame.value, width: chosenWidth(), shown, texts, ticked: Boolean(state.detailsTicked) },
     ai: { choice: aiChoice(), level: els.aiLevel.value, scale: els.aiScale.value, strength: els.aiStrength.value },
   };
-  return { settings: JSON.stringify(settings), photos: new Map(state.items.map((item) => [item, JSON.stringify({ edit: item.edit, title: item.title })])) };
+  return { settings: JSON.stringify(settings), photos: new Map(state.items.map((item) => [item, ownSettings(item)])) };
 }
 
 function noteHistory() {
@@ -865,13 +888,13 @@ function travel(direction) {
 }
 
 function applySnapshot({ settings, photos }) {
-  const { params, lastStyle, frame, ai } = JSON.parse(settings);
-  let edited = null;
+  const { frame, ai } = JSON.parse(settings);
+  const changed = [];
   for (const item of state.items) {
     const own = photos.get(item);
-    if (own === undefined || own === JSON.stringify({ edit: item.edit, title: item.title })) continue;
+    if (own === undefined || own === ownSettings(item)) continue;
     Object.assign(item, JSON.parse(own));
-    edited = edited === null || item === state.selected ? item : edited;
+    changed.push(item);
   }
   els.aiChoices.find((radio) => radio.value === ai.choice).checked = true;
   els.aiLevel.value = ai.level;
@@ -882,21 +905,17 @@ function applySnapshot({ settings, photos }) {
   for (const [key, on] of Object.entries(frame.shown)) $(`show-${key}`).checked = on;
   for (const [key, text] of Object.entries(frame.texts)) $(`text-${key}`).value = text;
   state.detailsTicked = frame.ticked;
-  state.auto = !params;
-  state.lastStyle = lastStyle;
   updateAiUi();
-  if (params) showParams(params);
-  else showAuto();
-  updateStyles();
-  updateOutputs();
+  showLook();
   rememberFrame();
   updateFrame();
-  if (edited && edited !== state.selected) {
-    selectItem(edited, { quiet: true });
+  // Shows the photo that changed. After a step for all photos the open one stays.
+  if (changed.length === 1 && changed[0] !== state.selected) {
+    selectItem(changed[0], { quiet: true });
     return;
   }
   updateFrameTexts();
-  if (!edited) return;
+  if (!changed.includes(state.selected)) return;
   if (state.zoom) zoomOut();
   showEdit();
   sharpenPreview();
@@ -943,7 +962,7 @@ function settingsKey(item) {
   }
   const frame = frameSettings();
   const edit = isPlain(item.edit) ? undefined : item.edit;
-  return JSON.stringify({ params: jobParams(), edit, frame: frame && { ...frame, title: item.title }, type: els.format.value, quality: els.quality.value, ai });
+  return JSON.stringify({ params: jobParams(item.look), edit, frame: frame && { ...frame, title: item.title }, type: els.format.value, quality: els.quality.value, ai });
 }
 
 /**
@@ -1056,7 +1075,7 @@ function stepPhoto(step) {
   selectItem(item, { quiet: phoneLayout.matches });
   if (!phoneLayout.matches || state.scopeTold) return;
   state.scopeTold = true;
-  setStatus('Settings apply to all photos. Each photo has its own crop and title.');
+  setStatus('Each photo has its own adjustments, filter and crop. Frame and AI apply to all.');
 }
 
 function showSection(name) {
@@ -1123,7 +1142,10 @@ function updateScreen() {
 function updateScopeNote() {
   const n = state.items.length;
   els.scopeNote.hidden = n < 2;
-  els.scopeNote.textContent = state.auto ? `Auto gives each of the ${n} photos its own values.` : `These settings apply to all ${n} photos.`;
+  els.scopeNote.textContent = `Sliders, filters and crop change the selected photo. Frame, AI and export settings apply to all ${n}.`;
+  els.useOnAll.hidden = n < 2;
+  const look = JSON.stringify(jobParams(openLook()));
+  els.useOnAll.disabled = state.running || state.trying || state.items.every((item) => JSON.stringify(jobParams(item.look)) === look);
 }
 
 function addFiles(fileList) {
@@ -1176,7 +1198,7 @@ function addFiles(fileList) {
     els.queue.append(li);
     lazyThumbnail(thumb, file);
 
-    const item = { file, status: 'queued', button, stateEl, reasonEl, removeButton, thumb, savedKey: '', savedName: '', auto: null, title: '', exif: null, edit: null, size: null };
+    const item = { file, status: 'queued', button, stateEl, reasonEl, removeButton, thumb, savedKey: '', savedName: '', auto: null, title: '', exif: null, edit: null, look: state.items.length ? newLook() : state.look, size: null };
     button.addEventListener('click', () => selectItem(item));
     removeButton.addEventListener('click', () => removeItem(item));
     setItemStatus(item, 'queued');
@@ -1192,6 +1214,8 @@ function addFiles(fileList) {
     updateScreen();
     showSection('adjust');
     state.history.reset(takeSnapshot());
+  } else if (added) {
+    noteHistory(); // or the first edit of a new photo is no step of its own
   }
   if (added) state.sheetClosed = true; // what still waits is offered again after the next run
   updateSheet();
@@ -1235,6 +1259,8 @@ function clearItems() {
   state.cleared = { items: state.items, selected: state.selected };
   state.items = [];
   state.selected = null;
+  state.shown = null;
+  state.look = newLook();
   state.previewToken++;
   endZoom();
   stopCrop();
@@ -1248,6 +1274,7 @@ function clearItems() {
   els.reset.disabled = true;
   els.progress.hidden = true;
   els.showFailed.hidden = true;
+  showLook();
   updateQueueUi();
   showSection('adjust');
   setStatus(`Cleared ${plural(state.cleared.items.length, 'photo')}.`);
@@ -1273,9 +1300,11 @@ function undoClear() {
 /** @param {{ quiet?: boolean }} [opts] quiet keeps the current status message */
 function selectItem(item, { quiet = false } = {}) {
   if (state.selected) state.selected.button.removeAttribute('aria-current');
+  if (state.selected !== item) state.dialsOff = {};
   state.selected = item;
   state.tryPoint = { x: 0.5, y: 0.5 };
   item.button.setAttribute('aria-current', 'true');
+  showLook();
   updateFrameTexts();
   updateNavigation();
   showPreview(item, quiet);
@@ -1334,9 +1363,10 @@ async function readPreview(item, quiet, token) {
     state.previewBitmap = preview;
     state.previewScale = scale;
     renderer.setImage(preview);
+    state.shown = item;
     showEdit();
     item.auto ??= autoParams(full, () => document.createElement('canvas'));
-    showAuto();
+    if (item.look.auto) showLook();
     els.preview.setAttribute('aria-label', `Preview of ${file.name}`);
     els.preview.hidden = false;
     els.dropHint.hidden = true;
@@ -1756,8 +1786,6 @@ async function resumeRun() {
   }
   if (state.items.length) clearItems();
   forgetCleared();
-  state.auto = Boolean(params.auto);
-  if (!state.auto) showParams(params);
   els.frame.value = frame?.kind ?? 'none';
   if (frame) setThickness(frame.kind, frame.width);
   els.textLocation.value = frame?.text?.location ?? '';
@@ -1777,14 +1805,17 @@ async function resumeRun() {
     els.aiStrength.value = String(Math.round(ai.strength * 100));
     els.aiVersion.value = versionById(ai.versionId).id;
   }
-  updateOutputs();
-  updateStyles();
   addFiles(job.photos.map(({ file }) => file));
   for (const item of state.items) {
     item.jobIndex = job.photos.find(({ file }) => file === item.file).index;
     item.title = titles?.[item.jobIndex] ?? '';
     item.edit = edits?.[item.jobIndex] ?? null;
+    // Runs stored by older versions have one set of values for all photos.
+    const own = Array.isArray(params) ? params[item.jobIndex] : params;
+    item.look = { ...newLook(), ...(own.auto ? { auto: true } : { params: { ...own } }) };
   }
+  showLook();
+  state.history.reset(takeSnapshot());
   updateFrameTexts();
   setJob(null);
   await processAll({ resume: true });
@@ -1848,10 +1879,10 @@ async function processAll({ resume = false } = {}) {
   }
   if (!target) return;
 
-  const params = jobParams();
+  // As they are now: photos can be edited while the run goes on.
+  const looks = new Map(items.map((item) => [item, jobParams(item.look)]));
   const options = { type: els.format.value, quality: Number(els.quality.value) };
   const frame = frameSettings();
-  // As they are now: titles can be edited while the run goes on.
   const titles = new Map(items.map((item) => [item, item.title]));
   const edits = new Map(items.map((item) => [item, isPlain(item.edit) ? null : item.edit]));
   const savedKeys = new Map(items.map((item) => [item, settingsKey(item)]));
@@ -1909,7 +1940,7 @@ async function processAll({ resume = false } = {}) {
           item.jobIndex = index;
         });
         setStatus('Preparing...');
-        const settings = { params, format: options.type, quality: els.quality.value, frame, titles: items.map((item) => item.title), edits: items.map((item) => edits.get(item)), ai: ai && { mode: ai.mode, scale: ai.scale, strength: ai.strength, versionId: ai.version.id } };
+        const settings = { params: [...looks.values()], format: options.type, quality: els.quality.value, frame, titles: items.map((item) => item.title), edits: items.map((item) => edits.get(item)), ai: ai && { mode: ai.mode, scale: ai.scale, strength: ai.strength, versionId: ai.version.id } };
         // Without room to store the photos the run still works; it just cannot continue after a reload.
         await saveJob(settings, items.map((item) => item.file)).catch(() => dropJob());
       }
@@ -1928,7 +1959,7 @@ async function processAll({ resume = false } = {}) {
         const output = { ...options, frame: frameFor(frame, titles.get(item), item.exif) };
         if (useAi) {
           const adjusted = await runner.run(
-            { file: item.file, params, options: { ...options, edit: edits.get(item), output: 'bitmap', maxPixels: aiInputLimit(ai, frame) } },
+            { file: item.file, params: looks.get(item), options: { ...options, edit: edits.get(item), output: 'bitmap', maxPixels: aiInputLimit(ai, frame) } },
             () => setItemStatus(item, 'working'),
           );
           setItemStatus(item, 'enhancing');
@@ -1947,7 +1978,7 @@ async function processAll({ resume = false } = {}) {
           if (result.resized || (isMobile && adjusted.resized)) notes.add(`some photos were reduced before AI to keep results under ${megapixels(aiOutputLimit(frame))} MP`);
           else if (adjusted.resized) notes.add("some photos were downscaled to fit this device's limits");
         } else {
-          result = await runner.run({ file: item.file, params, options: { ...output, edit: edits.get(item) } }, () => setItemStatus(item, 'working'));
+          result = await runner.run({ file: item.file, params: looks.get(item), options: { ...output, edit: edits.get(item) } }, () => setItemStatus(item, 'working'));
           if (result.resized) notes.add("some photos were downscaled to fit this device's limits");
         }
         setItemStatus(item, 'saving');
@@ -2152,7 +2183,7 @@ function updateAiUi() {
 /** Points out a slider that repeats the AI mode's job. */
 function updateOverlap() {
   const overlap = AI_OVERLAPS[aiChoice()];
-  const active = Boolean(overlap) && state.params[overlap.slider] > 0;
+  const active = Boolean(overlap) && openLook().params[overlap.slider] > 0;
   els.aiOverlap.hidden = !active;
   if (!active) return;
   els.aiOverlapText.textContent = overlap.text;
@@ -2175,12 +2206,12 @@ function drawTo(canvas, image, width, height) {
 /** Runs AI on a small area of the selected photo, at full resolution, and shows it next to the original. */
 async function tryAi(at) {
   if (state.running || state.trying || !state.selected) return;
-  const { file, edit } = state.selected;
+  const { file, edit, look } = state.selected;
   const { zoom } = state;
   const { plan } = state.renderer;
   const point = at ?? (zoom ? { x: (zoom.area.x + zoom.area.w / 2) / plan.width, y: (zoom.area.y + zoom.area.h / 2) / plan.height } : state.tryPoint);
   const ai = aiSettings();
-  const params = jobParams();
+  const params = jobParams(look);
   state.trying = true;
   updateQueueUi();
   let before;
@@ -2244,7 +2275,7 @@ async function initAi() {
   );
   els.aiVersion.value = chosen.id;
   updateAiUi();
-  showAuto();
+  showLook();
   prefetchNewVersion(state.manifest);
   updateOffline().catch(() => {}); // without storage the section stays hidden
 }
@@ -2323,7 +2354,7 @@ const forms = [els.controls, els.moreDialog, els.textDialog];
 for (const form of forms) {
   form.addEventListener('input', ({ target }) => {
     if (sliders.includes(target)) {
-      leaveAuto();
+      openLook().auto = false;
       delete state.dialsOff[target.id];
       slidersChanged(true);
       return;
@@ -2336,7 +2367,7 @@ for (const form of forms) {
 for (const slider of sliders) {
   onTaps(slider.closest('.control'), {
     double: () => {
-      leaveAuto();
+      openLook().auto = false;
       resetSlider(slider);
       slidersChanged();
     },
@@ -2345,17 +2376,10 @@ for (const slider of sliders) {
 els.controls.addEventListener('submit', (event) => event.preventDefault());
 
 els.reset.addEventListener('click', () => {
-  for (const item of state.items) item.edit = null;
-  state.auto = false;
-  state.lastStyle = '';
-  els.frame.value = 'none';
-  state.thickness = {};
-  tickDetails();
-  rememberFrame();
-  updateFrame();
+  if (state.selected) state.selected.edit = null;
   if (state.zoom) zoomOut();
   showEdit();
-  showParams(DEFAULT_PARAMS);
+  applyFilter(DEFAULT_PARAMS);
   els.moreDialog.close();
 });
 
@@ -2405,8 +2429,9 @@ els.aiOverlapFix.addEventListener('click', () => {
 });
 for (const control of [...els.aiChoices, els.aiLevel, els.aiScale]) control.addEventListener('change', updateAiUi);
 // Auto leaves Sharpen and Denoise to the AI while a mode is on.
-for (const radio of els.aiChoices) radio.addEventListener('change', showAuto);
+for (const radio of els.aiChoices) radio.addEventListener('change', showLook);
 els.auto.addEventListener('click', startAuto);
+els.useOnAll.addEventListener('click', useOnAll);
 els.saveStyle.addEventListener('click', openStyleDialog);
 els.deleteStyle.addEventListener('click', deleteStyle);
 els.styleName.addEventListener('input', updateStyleHint);
@@ -2564,11 +2589,7 @@ els.dials.addEventListener('click', (event) => {
   const dial = event.target.closest('.dial');
   if (dial) tapDial(dial.dataset.slider);
 });
-els.original.addEventListener('click', () => {
-  state.auto = false;
-  state.lastStyle = '';
-  showParams(DEFAULT_PARAMS);
-});
+els.original.addEventListener('click', () => applyFilter(DEFAULT_PARAMS));
 for (const button of [els.closePhotos, els.photoCount]) button.addEventListener('click', goHome);
 els.backToEditor.addEventListener('click', openEditor);
 els.more.addEventListener('click', () => els.moreDialog.showModal());

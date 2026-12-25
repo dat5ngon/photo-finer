@@ -110,7 +110,7 @@
         <section class="controls" data-section="filters" aria-label="Filters">
           <div class="styles" role="group" aria-label="Quick apply">
             <button id="original" type="button" class="chip phone-only" aria-pressed="false"><canvas class="tile"></canvas><span>Original</span></button>
-            <button id="auto" type="button" class="chip" aria-pressed="false" title="Picks the sliders for each photo by measuring it"><canvas class="tile"></canvas><span>Auto</span></button>
+            <button id="auto" type="button" class="chip" aria-pressed="false" title="Picks the sliders by measuring the photo"><canvas class="tile"></canvas><span>Auto</span></button>
             <div id="style-list" class="style-list"></div>
             <button id="save-style" type="button" class="chip add" disabled><span class="tile" aria-hidden="true">+</span><span>Save style</span></button>
           </div>
@@ -149,6 +149,9 @@
         </div>
           <p id="reset-hint" class="hint">Double-click a slider to reset it.</p>
         </section>
+
+        <!-- With the Adjust and Filters tabs, see style.css. -->
+        <button id="use-on-all" type="button" class="link" title="Gives every photo these sliders and this filter" hidden>Use on all photos</button>
 
         <section class="controls" data-section="crop" aria-label="Crop and turn">
           <div id="crop-tools" class="controls" hidden>
@@ -228,7 +231,7 @@
         </section>
 
         <div class="row" data-section="adjust" data-dialog="more-dialog">
-          <button id="reset" type="button" class="button" disabled>Reset all</button>
+          <button id="reset" type="button" class="button" title="Clears the sliders, filter and crop of this photo" disabled>Reset this photo</button>
         </div>
 
         <fieldset class="export" data-section="ai">

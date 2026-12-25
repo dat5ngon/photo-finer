@@ -1,4 +1,4 @@
-// Undo and redo for the edits: the settings all photos share, and each photo's own (crop and title).
+// Undo and redo for the edits: the settings all photos share, and each photo's own (sliders, filter, crop and title).
 const MAX_STEPS = 100;
 
 /** @typedef {{ settings: string, photos: Map<object, string> }} Snapshot both as JSON, so they compare and never change later */
